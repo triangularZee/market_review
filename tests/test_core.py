@@ -12,7 +12,9 @@ from global_market_analyzer import _signed_taiwan_change, _valid_taiwan_ranking
 from gemini_reporter import _clean_response, _format_report_date
 from news_scraper import _dated_news_query, select_market_news
 from modules.korea import _korea_market_date
+from modules.korea import collect as collect_korea
 from modules.us import _us_market_date
+from modules.us import collect as collect_us
 from modules.other import _is_close_report, _news_matches_market, _rank_country_news
 from modules.other import summarize_for_prompt as summarize_other
 from telegram_sender import split_telegram
@@ -44,6 +46,35 @@ class FakeGeminiResponse:
 
 
 class CoreHelpersTest(unittest.TestCase):
+    def test_korea_keeps_available_data_when_sector_endpoint_fails(self):
+        import pandas as pd
+
+        indicators = pd.DataFrame([{"종목명": "코스피"}])
+        exchange = pd.DataFrame([{"통화": "USD"}])
+        with (
+            patch("modules.korea.fetch_sector_top10", side_effect=requests.HTTPError("404")),
+            patch("modules.korea.fetch_exchange_rates", return_value=exchange),
+        ):
+            data = collect_korea(False, False, indicators)
+
+        self.assertTrue(data["sector_top10"].empty)
+        self.assertEqual(data["exchange"].iloc[0]["통화"], "USD")
+        self.assertIn("404", data["sector_top10_error"])
+
+    def test_us_keeps_stocks_when_etf_endpoint_fails(self):
+        import pandas as pd
+
+        stocks = pd.DataFrame([{"종목명": "Example"}])
+        with (
+            patch("modules.us.fetch_market_top_stocks", return_value=stocks),
+            patch("modules.us.fetch_us_etf_top", side_effect=requests.HTTPError("404")),
+        ):
+            data = collect_us(False, pd.DataFrame(), "2026-10-20")
+
+        self.assertEqual(data["stock_all"].iloc[0]["종목명"], "Example")
+        self.assertTrue(data["etf"].empty)
+        self.assertIn("404", data["etf_error"])
+
     def test_split_telegram_keeps_chunks_under_limit(self):
         chunks = split_telegram("a" * 5000 + "\n" + "b" * 10)
 

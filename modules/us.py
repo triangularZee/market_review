@@ -149,12 +149,24 @@ def collect(
         "global_indicators": global_indicators
         if global_indicators is not None
         else fetch_global_indicators(),
-        "stock_all": fetch_market_top_stocks("USA", "ALL", "priceTop", 100),
-        "stock_nyse": fetch_market_top_stocks("USA", "NYS", "priceTop", 100),
-        "stock_nasdaq": fetch_market_top_stocks("USA", "NSQ", "priceTop", 100),
-        "etf": fetch_us_etf_top("priceTop", 100),
+        "stock_all": pd.DataFrame(),
+        "stock_nyse": pd.DataFrame(),
+        "stock_nasdaq": pd.DataFrame(),
+        "etf": pd.DataFrame(),
         "news": {},
     }
+    collectors = [
+        ("stock_all", lambda: fetch_market_top_stocks("USA", "ALL", "priceTop", 100)),
+        ("stock_nyse", lambda: fetch_market_top_stocks("USA", "NYS", "priceTop", 100)),
+        ("stock_nasdaq", lambda: fetch_market_top_stocks("USA", "NSQ", "priceTop", 100)),
+        ("etf", lambda: fetch_us_etf_top("priceTop", 100)),
+    ]
+    for key, collector in collectors:
+        try:
+            data[key] = collector()
+        except Exception as exc:
+            data[f"{key}_error"] = str(exc)
+            print(f"[us] {key} unavailable: {exc}")
     data["market_date"] = _us_market_date(report_date)
     if include_news:
         try:

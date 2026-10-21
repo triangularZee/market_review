@@ -284,11 +284,21 @@ def collect(
         "global_indicators": global_indicators
         if global_indicators is not None
         else fetch_global_indicators(),
-        "sector_top10": fetch_sector_top10(),
-        "exchange": fetch_exchange_rates(),
+        "sector_top10": pd.DataFrame(),
+        "exchange": pd.DataFrame(),
         "investor": {},
         "news": {},
     }
+
+    for key, collector in [
+        ("sector_top10", fetch_sector_top10),
+        ("exchange", fetch_exchange_rates),
+    ]:
+        try:
+            data[key] = collector()
+        except Exception as exc:
+            data[f"{key}_error"] = str(exc)
+            print(f"[korea] {key} unavailable: {exc}")
 
     if include_krx:
         try:
