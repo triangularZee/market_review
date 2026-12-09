@@ -9,6 +9,7 @@ import requests
 import env_loader
 import gemini_reporter
 from global_market_analyzer import _signed_taiwan_change, _valid_taiwan_ranking
+from global_market_analyzer import fetch_all_global_markets
 from gemini_reporter import _clean_response, _format_report_date
 from news_scraper import _dated_news_query, select_market_news
 from modules.korea import _korea_market_date
@@ -46,6 +47,26 @@ class FakeGeminiResponse:
 
 
 class CoreHelpersTest(unittest.TestCase):
+    def test_shanghai_failure_keeps_other_asian_markets_available(self):
+        import pandas as pd
+
+        ranking = pd.DataFrame([{"종목명": "Example"}])
+        taiwan = ranking.copy()
+        taiex = {"date": "2026-12-08"}
+        with (
+            patch(
+                "global_market_analyzer.fetch_market_top_stocks",
+                side_effect=[requests.HTTPError("404"), ranking, ranking, ranking],
+            ),
+            patch("global_market_analyzer.fetch_taiwan_market_data", return_value=(taiwan, taiex)),
+        ):
+            markets = fetch_all_global_markets()
+
+        self.assertTrue(markets["상해(후강통)"].empty)
+        for market in ("심천(선강통)", "홍콩", "일본", "대만"):
+            self.assertFalse(markets[market].empty)
+        self.assertEqual(markets["대만"].attrs["taiex"], taiex)
+
     def test_korea_keeps_available_data_when_sector_endpoint_fails(self):
         import pandas as pd
 

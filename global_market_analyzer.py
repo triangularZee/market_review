@@ -134,13 +134,16 @@ def fetch_all_asian_markets() -> dict[str, pd.DataFrame]:
     results = {}
     for market_name, market_config in ASIAN_MARKETS.items():
         print(f"  [{market_name}] 거래대금 상위 100 수집 중...")
-        df = fetch_market_top_stocks(
-            nation=market_config["nation"],
-            trade_type=market_config["tradeType"],
-            order_type="quantTop",
-            page_size=100,
-        )
-        results[market_name] = df
+        try:
+            results[market_name] = fetch_market_top_stocks(
+                nation=market_config["nation"],
+                trade_type=market_config["tradeType"],
+                order_type="quantTop",
+                page_size=100,
+            )
+        except (requests.RequestException, ValueError, TypeError) as exc:
+            print(f"  [{market_name}] 종목 순위 수집 실패: {exc}")
+            results[market_name] = pd.DataFrame()
     return results
 
 
