@@ -4,7 +4,8 @@
 (중국 상해/심천, 홍콩, 일본, 대만) 거래대금 상위 종목을 수집하고,
 시장별 주도 섹터·주요 종목 주가흐름·배경을 분석한다.
 
-API: https://stock.naver.com/api/foreign/market/stock/global
+API: https://api.stock.naver.com/stock/exchange/{SHANGHAI|SHENZHEN|HONG_KONG|TOKYO|NYSE|NASDAQ}/priceTop
+(예전 https://stock.naver.com/api/foreign/market/stock/global 은 2026-12-03부터 404)
 """
 
 import requests
@@ -50,6 +51,18 @@ SECTOR_KOR_MAP = {
     "운송 인프라": "운송",
     "항공": "항공",
     "소매": "소매/유통",
+    # 새 API(industryCodeType.industryGroupKor) 업종명
+    "반도체": "반도체",
+    "전자 장비": "전자장비",
+    "전기 부품": "전자장비",
+    "통신 및 네트워크": "통신장비",
+    "통신 서비스": "통신",
+    "IT 서비스": "IT/SW",
+    "소프트웨어": "IT/SW",
+    "온라인 서비스": "인터넷",
+    "전력 유틸리티": "유틸리티",
+    "생명 공학": "제약/바이오",
+    "오일": "에너지",
 }
 
 
@@ -57,12 +70,56 @@ def _shorten_sector(name: str) -> str:
     for key, val in SECTOR_KOR_MAP.items():
         if key in name:
             return val
-    return name[:8] if len(name) > 8 else name
+    name = str(name).strip()
+    return f"{name[:12]}…" if len(name) > 13 else name
 
 
 # ═══════════════════════════════════════════════════════════
 # 데이터 수집
 # ═══════════════════════════════════════════════════════════
+
+NAVER_WORLDSTOCK_BASE = "https://api.stock.naver.com/stock/exchange"
+
+# 예전 /api/foreign/market/stock/global (2026-12-03부터 404)의 nation/tradeType을
+# 새 API의 거래소 이름으로 바꾼다. ("USA", "ALL")은 NYSE+NASDAQ을 합친다.
+EXCHANGE_BY_MARKET = {
+    ("CHN", "SHH"): ["SHANGHAI"],
+    ("CHN", "SHZ"): ["SHENZHEN"],
+    ("HKG", "ALL"): ["HONG_KONG"],
+    ("JPN", "ALL"): ["TOKYO"],
+    ("USA", "NYS"): ["NYSE"],
+    ("USA", "NSQ"): ["NASDAQ"],
+    ("USA", "ALL"): ["NYSE", "NASDAQ"],
+}
+
+# 새 API에는 quantTop이 없다. priceTop이 거래대금 순.
+ORDER_TYPE_MAP = {"quantTop": "priceTop", "priceTop": "priceTop", "marketValue": "marketValue"}
+
+
+def _raw_float(item: dict, key: str) -> float:
+    """새 API는 "6,727억 JPY" 같은 표시값과 숫자인 *Raw 값을 같이 준다. Raw를 쓴다."""
+    value = item.get(f"{key}Raw", item.get(key))
+    try:
+        return float(str(value).replace(",", ""))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _fetch_exchange_ranking(exchange: str, order_type: str, page_size: int) -> list[dict]:
+    resp = requests.get(
+        f"{NAVER_WORLDSTOCK_BASE}/{exchange}/{order_type}",
+        params={"page": 1, "pageSize": page_size},
+        headers=NAVER_HEADERS,
+        timeout=15,
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    stocks = data.get("stocks") if isinstance(data, dict) else None
+    if not stocks:
+        status = data.get("marketStatus", "") if isinstance(data, dict) else ""
+        raise ValueError(f"{exchange}/{order_type} returned no stocks (marketStatus={status})")
+    return stocks
+
 
 def fetch_market_top_stocks(
     nation: str,
@@ -70,29 +127,25 @@ def fetch_market_top_stocks(
     order_type: str = "quantTop",
     page_size: int = 100,
 ) -> pd.DataFrame:
-    """특정 시장의 거래량/거래대금 상위 종목 수집"""
-    url = f"{NAVER_BASE}/foreign/market/stock/global"
-    params = {
-        "nation": nation,
-        "tradeType": trade_type,
-        "orderType": order_type,
-        "startIdx": 0,
-        "pageSize": page_size,
-    }
-    resp = requests.get(url, params=params, headers=NAVER_HEADERS, timeout=15)
-    resp.raise_for_status()
-    data = resp.json()
+    """특정 시장의 거래대금 상위 종목 수집 (api.stock.naver.com/stock/exchange)"""
+    exchanges = EXCHANGE_BY_MARKET.get((nation, trade_type))
+    if not exchanges:
+        raise ValueError(f"지원하지 않는 시장: {nation}/{trade_type}")
+    api_order = ORDER_TYPE_MAP.get(order_type, "priceTop")
+
+    items = []
+    for exchange in exchanges:
+        items.extend(_fetch_exchange_ranking(exchange, api_order, page_size))
+    if len(exchanges) > 1:
+        sort_key = "marketValue" if api_order == "marketValue" else "accumulatedTradingValue"
+        items.sort(key=lambda item: _raw_float(item, sort_key), reverse=True)
+        items = items[:page_size]
 
     rows = []
-    for i, item in enumerate(data, 1):
-        price = float(item.get("currentPrice", 0))
-        prev_close = price - float(item.get("compareToPreviousClosePrice", 0))
-        change_pct = float(item.get("fluctuationsRatio", 0))
-        volume = int(item.get("accumulatedTradingVolume", 0))
-        value = float(item.get("accumulatedTradingValue", 0))
-        market_cap = float(item.get("marketValue", 0))
+    for i, item in enumerate(items, 1):
+        change_pct = _raw_float(item, "fluctuationsRatio")
 
-        direction = item.get("compareToPreviousPrice", "")
+        direction = (item.get("compareToPreviousPrice") or {}).get("name", "")
         if direction == "RISING":
             sign = "▲"
         elif direction == "FALLING":
@@ -100,30 +153,31 @@ def fetch_market_top_stocks(
         else:
             sign = "-"
 
-        exchange_info = item.get("stockExchangeType", {})
-        currency_info = item.get("currencyType", {})
+        exchange_info = item.get("stockExchangeType") or {}
+        currency_info = item.get("currencyType") or {}
+        industry_info = item.get("industryCodeType") or {}
 
         rows.append({
             "순위": i,
-            "종목명": item.get("koreanCodeName", ""),
-            "영문명": item.get("englishCodeName", ""),
+            "종목명": item.get("stockName", ""),
+            "영문명": item.get("stockNameEng", ""),
             "코드": item.get("reutersCode", ""),
             "심볼": item.get("symbolCode", ""),
-            "현재가": price,
+            "현재가": _raw_float(item, "closePrice"),
             "등락": f"{sign} {abs(change_pct):.2f}%",
             "등락률": change_pct,
-            "거래량": volume,
-            "거래대금": value,
-            "시가총액": market_cap,
-            "시가": float(item.get("openPrice", 0)),
-            "고가": float(item.get("highPrice", 0)),
-            "저가": float(item.get("lowPrice", 0)),
-            "업종": item.get("reutersIndustryName", ""),
+            "거래량": int(_raw_float(item, "accumulatedTradingVolume")),
+            "거래대금": _raw_float(item, "accumulatedTradingValue"),
+            "시가총액": _raw_float(item, "marketValue"),
+            "시가": _raw_float(item, "openPrice"),
+            "고가": _raw_float(item, "highPrice"),
+            "저가": _raw_float(item, "lowPrice"),
+            "업종": industry_info.get("industryGroupKor", ""),
             "업종코드": item.get("reutersIndustryCode", ""),
             "거래소": exchange_info.get("nameKor", ""),
             "거래소코드": exchange_info.get("code", ""),
             "통화": currency_info.get("code", ""),
-            "배당수익률": float(item.get("dividendYieldRatio", 0)),
+            "배당수익률": _raw_float(item, "dividendYield"),
         })
 
     return pd.DataFrame(rows)

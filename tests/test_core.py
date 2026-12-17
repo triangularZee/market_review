@@ -67,6 +67,69 @@ class CoreHelpersTest(unittest.TestCase):
             self.assertFalse(markets[market].empty)
         self.assertEqual(markets["대만"].attrs["taiex"], taiex)
 
+    def test_worldstock_ranking_parses_raw_fields_and_merges_us(self):
+        def stock(name, value, ratio):
+            return {
+                "stockName": name,
+                "stockNameEng": name,
+                "symbolCode": name,
+                "closePriceRaw": "10.5",
+                "fluctuationsRatioRaw": ratio,
+                "accumulatedTradingValue": "표시용",
+                "accumulatedTradingValueRaw": value,
+                "accumulatedTradingVolumeRaw": "1000",
+                "marketValueRaw": "5000",
+                "compareToPreviousPrice": {"name": "FALLING" if ratio.startswith("-") else "RISING"},
+                "industryCodeType": {"industryGroupKor": "반도체"},
+                "currencyType": {"code": "USD"},
+                "stockExchangeType": {"nameKor": "나스닥", "code": "NSQ"},
+            }
+
+        class Resp:
+            def __init__(self, stocks):
+                self._stocks = stocks
+
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return {"stocks": self._stocks, "marketStatus": "CLOSE"}
+
+        pages = {
+            "NYSE": [stock("A", "300", "1.5")],
+            "NASDAQ": [stock("B", "900", "-2.0"), stock("C", "100", "0.5")],
+        }
+
+        def fake_get(url, **kwargs):
+            exchange, order = url.rstrip("/").split("/")[-2:]
+            self.assertEqual(order, "priceTop")
+            return Resp(pages[exchange])
+
+        from global_market_analyzer import fetch_market_top_stocks
+
+        with patch("global_market_analyzer.requests.get", side_effect=fake_get):
+            df = fetch_market_top_stocks("USA", "ALL", "priceTop", 2)
+
+        self.assertEqual(df["종목명"].tolist(), ["B", "A"])
+        self.assertEqual(df.iloc[0]["거래대금"], 900.0)
+        self.assertEqual(df.iloc[0]["등락률"], -2.0)
+        self.assertEqual(df.iloc[0]["등락"], "▼ 2.00%")
+        self.assertEqual(df.iloc[0]["업종"], "반도체")
+
+    def test_worldstock_ranking_raises_when_empty(self):
+        class Resp:
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return {"stocks": [], "marketStatus": "PREOPEN"}
+
+        from global_market_analyzer import fetch_market_top_stocks
+
+        with patch("global_market_analyzer.requests.get", return_value=Resp()):
+            with self.assertRaises(ValueError):
+                fetch_market_top_stocks("JPN", "ALL", "quantTop", 100)
+
     def test_korea_keeps_available_data_when_sector_endpoint_fails(self):
         import pandas as pd
 

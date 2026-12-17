@@ -7,8 +7,8 @@
   → 섹터별 주도주 분석, 등락 코멘트, ETF 흐름 해석
 
 API:
-  주식: /api/foreign/market/stock/global?nation=USA&tradeType={ALL|NYS|NSQ}&orderType=priceTop
-  ETF:  /api/foreign/market/etf/usa?orderType=priceTop
+  주식: api.stock.naver.com/stock/exchange/{NYSE|NASDAQ}/priceTop (fetch_market_top_stocks 참고)
+  ETF:  /api/foreign/market/etf/usa?orderType=priceTop (2026-12-03부터 404, 대체 경로 미확인)
 """
 
 import requests
