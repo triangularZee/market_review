@@ -10,3 +10,4 @@ market_brief_*.txt
 global_market_*.txt
 us_market_*.txt
 out/
+logs/

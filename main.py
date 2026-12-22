@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from check_sent import record
 from gemini_reporter import generate_report, lines_not_in_note_style
 from modules import korea, other, telegram_digest, us
 from modules.trading_day import closed_countries
@@ -105,7 +106,14 @@ def main() -> None:
         closed = closed_countries(wanted)
         if closed >= set(wanted) - ({"한국"} if args.region == "other" else set()):
             print(f"[{args.region}] 휴장이라 시황을 만들지 않음")
+            if args.send_telegram:
+                for label in {"korea": ["한국"], "us": ["미국"]}.get(args.region) or map("·".join, other.REPORT_GROUPS):
+                    record(label, "휴장")
             return
+        if args.region == "other" and args.send_telegram:
+            for group in other.REPORT_GROUPS:
+                if closed >= set(group):
+                    record("·".join(group), "휴장")
 
     digests = {}
     if not args.no_digest:
@@ -171,6 +179,8 @@ def publish(
 
         send_telegram(report)
         print("\n[telegram] sent")
+        group = next((g for g in other.REPORT_GROUPS if countries and set(countries) <= set(g)), None)
+        record("·".join(group) if group else {"korea": "한국", "us": "미국"}.get(args.region, args.region), "발송")
 
 
 if __name__ == "__main__":

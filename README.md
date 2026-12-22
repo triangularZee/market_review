@@ -49,6 +49,9 @@ whose terms limit it to personal, non-commercial use. To turn that feed off:
 LOCAL_NEWS_BING=0
 ```
 
+`check_sent.py asia|us` runs from cron after the reviews are due and sends one line when a
+message did not go out (`logs/sent.jsonl` holds what was sent or skipped).
+
 Before a run without `--report-date`, `modules/trading_day.py` checks that each market traded
 today. A closed market is left out (`[홍콩] 휴장`); when every market of a message is closed,
 nothing is sent.
