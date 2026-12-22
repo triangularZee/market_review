@@ -9,6 +9,8 @@ import pandas as pd
 
 from global_market_analyzer import fetch_all_global_markets
 from naver_scraper import fetch_global_indicators
+from modules.asia_local_news import fetch_local_news, select_local_news
+from modules.asia_mover_news import fetch_mover_news, prompt_lines
 from modules.formatting import format_index_item, format_prompt_dataframe
 
 
@@ -29,6 +31,10 @@ COUNTRY_MARKETS = {
     "일본": ["일본"],
     "대만": ["대만"],
 }
+
+# One Telegram message each, so every country has room for reasons.
+REPORT_GROUPS = [("중국", "홍콩"), ("일본", "대만")]
+TOP_COUNT = 10
 
 COUNTRY_NEWS = {
     "중국": ["china_market", "china_drivers"],
@@ -125,6 +131,16 @@ TAIWAN_ENGLISH_NAMES = {
     "大立光": "Largan Precision",
     "景碩": "Kinsus Interconnect",
     "南電": "Nan Ya PCB",
+    "創意": "GUC",
+    "盟立": "Mirle Automation",
+    "啟碁": "WNC",
+    "瑞昱": "Realtek",
+    "台光電": "Elite Material",
+    "聯茂": "ITEQ",
+    "研華": "Advantech",
+    "中信金": "CTBC Financial",
+    "華南金": "Hua Nan Financial",
+    "兆豐金": "Mega Financial",
 }
 
 
@@ -230,6 +246,13 @@ def _news_matches_market(
         ):
             return False
     return True
+
+
+def _without_source(article: dict) -> str:
+    """'... - Nikkei Asia' must not make every Nikkei Asia story a Nikkei index story."""
+    title = str(article.get("title", ""))
+    source = str(article.get("source", "")).strip()
+    return title.removesuffix(f" - {source}") if source else title
 
 
 def _preferred_news_source(article: dict, country: str) -> bool:
@@ -344,6 +367,26 @@ def _country_index_line(country: str, indicators: pd.DataFrame, taiex: dict | No
     return f"- 주요 지수: {' | '.join(rows)}"
 
 
+def _taiwan_exchange_lines(attrs: dict) -> list[str]:
+    lines = []
+    sectors = attrs.get("sectors") or []
+    if len(sectors) >= 8:
+        def show(items):
+            return ", ".join(f"{name} {change:+.2f}%" for name, change in items)
+
+        lines.append(
+            f"<taiwan_sectors> 거래소 업종지수 상위: {show(sectors[:6])} / 하위: {show(sectors[-3:])}"
+            + "".join(f" / {n} {c:+.2f}%" for n, c in sectors[6:-3] if n in {"금융보험", "반도체"})
+        )
+    flows = attrs.get("flows") or {}
+    if flows:
+        lines.append(
+            "<taiwan_flows> 거래소 집계 순매수(억 대만달러): "
+            + ", ".join(f"{name} {value:+,.1f}" for name, value in flows.items())
+        )
+    return lines
+
+
 def _collect_news(report_date: str | None = None) -> dict:
     from news_scraper import fetch_all_topic_news, generate_news_context
 
@@ -353,8 +396,14 @@ def _collect_news(report_date: str | None = None) -> dict:
         locale="en-US",
         num=20,
     )
+    try:
+        local = fetch_local_news(report_date)
+    except Exception as exc:  # local headlines are a bonus; never lose the English ones
+        print(f"[other] local news unavailable: {exc}")
+        local = {}
     return {
         "topics": topics,
+        "local": local,
         "context": generate_news_context(topics),
     }
 
@@ -379,10 +428,18 @@ def collect(
             data["news"] = _collect_news(market_date or report_date)
         except Exception as exc:
             data["news_error"] = str(exc)
+        try:
+            data["movers"] = fetch_mover_news(
+                markets, COUNTRY_MARKETS, _normalize_report_date(report_date)
+            )
+        except Exception as exc:  # a bonus as well: the review still goes out without it
+            print(f"[other] mover news unavailable: {exc}")
     return data
 
 
-def summarize_for_prompt(data: dict, max_rows: int = 18) -> str:
+def summarize_for_prompt(
+    data: dict, max_rows: int = 18, countries: tuple[str, ...] | None = None
+) -> str:
     lines = ["[그외: 국가별 시장]"]
     indicators = data.get("global_indicators")
     if isinstance(indicators, pd.DataFrame) and not indicators.empty:
@@ -396,6 +453,8 @@ def summarize_for_prompt(data: dict, max_rows: int = 18) -> str:
     topics = news.get("topics") or {}
 
     for country, market_names in COUNTRY_MARKETS.items():
+        if countries and country not in countries:
+            continue
         lines.append(f"\n[{country}]")
         country_frames = []
         country_taiex = None
@@ -408,12 +467,15 @@ def summarize_for_prompt(data: dict, max_rows: int = 18) -> str:
                     if col in df.columns
                 ]
                 compact = df[cols] if cols else df
+                if "종목명" in compact.columns:
+                    compact = compact.assign(종목명=compact["종목명"].map(_display_name))
                 compact = format_prompt_dataframe(compact)
                 lines.append(f"\n<market:{market}>\n{compact.head(max_rows).to_string(index=False)}")
                 taiex = getattr(df, "attrs", {}).get("taiex")
                 if taiex:
                     country_taiex = taiex
                     lines.append(f"<taiex>{taiex}")
+                lines.extend(_taiwan_exchange_lines(getattr(df, "attrs", {})))
             else:
                 lines.append(f"\n<market:{market}> 데이터 없음")
 
@@ -424,16 +486,16 @@ def summarize_for_prompt(data: dict, max_rows: int = 18) -> str:
         if country == "중국":
             top_value_lines = []
             for market in market_names:
-                top_value = _market_top_value_line(markets.get(market), 10)
+                top_value = _market_top_value_line(markets.get(market), TOP_COUNT)
                 if top_value:
                     label = "상해" if "상해" in market else "심천"
-                    top_value_lines.append(f"- {label} 거래대금 TOP10: {top_value}")
+                    top_value_lines.append(f"- {label} 거래대금 TOP{TOP_COUNT}: {top_value}")
             if top_value_lines:
                 lines.append(f"\n<top_value_stocks:{country}>\n" + "\n".join(top_value_lines))
         else:
-            top_value = _top_value_line(country_frames, 10)
+            top_value = _top_value_line(country_frames, TOP_COUNT)
             if top_value:
-                lines.append(f"\n<top_value_stocks:{country}>\n- 거래대금 TOP10: {top_value}")
+                lines.append(f"\n<top_value_stocks:{country}>\n- 거래대금 TOP{TOP_COUNT}: {top_value}")
 
         relevance_terms = list(COUNTRY_NEWS_TERMS.get(country, []))
         for frame in country_frames:
@@ -462,7 +524,7 @@ def summarize_for_prompt(data: dict, max_rows: int = 18) -> str:
                 article
                 for article in articles
                 if _news_matches_market(
-                    article.get("title", ""),
+                    _without_source(article),
                     relevance_terms,
                     market_direction,
                     article.get("published_date", ""),
@@ -500,6 +562,26 @@ def summarize_for_prompt(data: dict, max_rows: int = 18) -> str:
                 metadata = ", ".join(value for value in [published, source] if value)
                 suffix = f" [{metadata}]" if metadata else ""
                 lines.append(f"- {article.get('title', '')}{suffix}")
+
+        local_articles = select_local_news(
+            (news.get("local") or {}).get(country) or {},
+            country,
+            market_date,
+            market_direction,
+        ) if (news.get("local") or {}).get(country) else []
+        if local_articles:
+            has_relevant_news = True
+            lines.append(f"\n<news:{country}:현지매체>")
+            lines.extend(
+                f"- {article['title']} [{article['published_date']}, {article['source']}]"
+                + (f"\n  요약: {article['summary']}" if article.get("summary") else "")
+                for article in local_articles
+            )
+
+        mover_lines = prompt_lines((data.get("movers") or {}).get(country), country, _display_name)
+        if mover_lines:
+            has_relevant_news = True
+            lines.extend(mover_lines)
 
         if not has_relevant_news:
             lines.append(

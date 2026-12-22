@@ -9,9 +9,10 @@ Modules:
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 
-from gemini_reporter import generate_report
-from modules import korea, other, us
+from gemini_reporter import generate_report, lines_not_in_note_style
+from modules import korea, other, telegram_digest, us
 from naver_scraper import fetch_global_indicators
 
 
@@ -20,7 +21,9 @@ def collect_context(
     include_krx: bool,
     include_news: bool,
     report_date: str | None = None,
+    digests: dict | None = None,
 ) -> str:
+    digests = digests or {}
     sections = []
     global_indicators = fetch_global_indicators()
 
@@ -30,12 +33,14 @@ def collect_context(
             korea.summarize_for_prompt(
                 korea.collect(include_krx, include_news, global_indicators, report_date)
             )
+            + telegram_digest.korea_block(digests.get("kr"))
         )
 
     if region in {"all", "us"}:
         print("[2/3] 미국 데이터 수집")
         sections.append(
             us.summarize_for_prompt(us.collect(include_news, global_indicators, report_date))
+            + telegram_digest.block(digests.get("us"), "미국")
         )
 
     if region in {"all", "other"}:
@@ -44,9 +49,25 @@ def collect_context(
             other.summarize_for_prompt(
                 other.collect(include_news, global_indicators, report_date)
             )
+            + telegram_digest.block(digests.get("kr"), "중국")
         )
 
     return "\n\n".join(sections)
+
+
+def collect_asia_contexts(
+    include_news: bool, report_date: str | None = None, digests: dict | None = None
+) -> list[tuple[tuple[str, ...], str]]:
+    """One collection, one prompt per message: 중국·홍콩, then 일본·대만."""
+    print("[3/3] 그외 시장 데이터 수집")
+    data = other.collect(include_news, fetch_global_indicators(), report_date)
+    contexts = []
+    for countries in other.REPORT_GROUPS:
+        context = other.summarize_for_prompt(data, countries=countries)
+        if "중국" in countries:
+            context += telegram_digest.block((digests or {}).get("kr"), "중국")
+        contexts.append((countries, context))
+    return contexts
 
 
 def main() -> None:
@@ -65,20 +86,58 @@ def main() -> None:
         "--report-date",
         help="리포트 제목 기준일. YYYY-MM-DD, YYYYMMDD, YY.MM.DD 형식 지원",
     )
+    parser.add_argument("--no-digest", action="store_true", help="텔레그램 일간 요약을 쓰지 않음")
+    parser.add_argument("--wait-digest", metavar="HH:MM", help="일간 요약 파일을 이 시각(KST)까지 기다림")
+    parser.add_argument("--save-dir", help="입력 컨텍스트와 결과를 이 폴더에 저장 (비교용)")
     args = parser.parse_args()
 
-    context = collect_context(
-        region=args.region,
-        include_krx=not args.no_krx,
-        include_news=not args.no_news,
-        report_date=args.report_date,
-    )
+    digests = {}
+    if not args.no_digest:
+        for market in ("kr", "us"):
+            if args.region in {"all", "us"} if market == "us" else args.region in {"all", "korea", "other"}:
+                digests[market] = telegram_digest.load(market, args.report_date, args.wait_digest)
+
+    if args.region == "other":
+        jobs = collect_asia_contexts(not args.no_news, args.report_date, digests)
+    else:
+        jobs = [(None, collect_context(
+            region=args.region,
+            include_krx=not args.no_krx,
+            include_news=not args.no_news,
+            report_date=args.report_date,
+            digests=digests,
+        ))]
 
     if args.print_context:
-        print(context)
+        print("\n\n".join(context for _, context in jobs))
         return
 
-    report = generate_report(context, args.region, args.report_date)
+    failed = None
+    for countries, context in jobs:
+        try:
+            publish(args, countries, context, digests)
+        except Exception as exc:  # one message failing must not hold back the other
+            if len(jobs) == 1:
+                raise
+            print(f"[{'·'.join(countries)}] 실패: {type(exc).__name__}: {exc}")
+            failed = exc
+    if failed:
+        raise SystemExit(1)
+
+
+def publish(args, countries: tuple[str, ...] | None, context: str, digests: dict) -> None:
+    report = generate_report(context, args.region, args.report_date, countries)
+    report = telegram_digest.drop_copied_lines(report, list(digests.values()))
+    if args.save_dir:
+        folder = Path(args.save_dir)
+        folder.mkdir(parents=True, exist_ok=True)
+        day = telegram_digest.digest_date("us" if args.region == "us" else "kr", args.report_date)
+        name = f"{day}_{'-'.join(countries) if countries else args.region}"
+        (folder / f"{name}_context.txt").write_text(context, encoding="utf-8")
+        (folder / f"{name}_report.txt").write_text(report, encoding="utf-8")
+    loose = lines_not_in_note_style(report)
+    if loose:
+        print(f"[문체] 개조식이 아닌 문장 {len(loose)}개: {loose[0][-40:]}")
     print("\n" + report)
 
     if args.send_telegram:

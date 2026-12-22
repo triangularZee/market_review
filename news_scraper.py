@@ -219,6 +219,10 @@ def fetch_google_news_rss(
     encoded = quote(_dated_news_query(query, report_date))
     if locale == "en-US":
         locale_query = "hl=en-US&gl=US&ceid=US:en"
+    elif locale == "ja-JP":
+        locale_query = "hl=ja&gl=JP&ceid=JP:ja"
+    elif locale == "zh-TW":
+        locale_query = "hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
     else:
         locale_query = "hl=ko&gl=KR&ceid=KR:ko"
     url = f"https://news.google.com/rss/search?q={encoded}&{locale_query}"

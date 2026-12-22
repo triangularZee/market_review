@@ -16,7 +16,10 @@ from modules.korea import _korea_market_date
 from modules.korea import collect as collect_korea
 from modules.us import _us_market_date
 from modules.us import collect as collect_us
+from modules.asia_local_news import headline_direction as local_direction
+from modules.asia_local_news import parse_feed, select_local_news
 from modules.other import _is_close_report, _news_matches_market, _rank_country_news
+from modules.other import _without_source
 from modules.other import summarize_for_prompt as summarize_other
 from telegram_sender import split_telegram
 
@@ -251,6 +254,17 @@ Let's structure the output exactly as requested.
         )
         self.assertNotIn("temperature", fallback_payload["generationConfig"])
 
+    def test_helium_thinks_low_and_fallback_keeps_medium(self):
+        with (
+            patch.object(gemini_reporter, "GEMINI_MODEL", "gemini-helium"),
+            patch.object(gemini_reporter, "GEMINI_THINKGLEVEL", "low"),
+        ):
+            primary = gemini_reporter._generation_config_for_model("gemini-helium")
+            fallback = gemini_reporter._generation_config_for_model("gemini-3.8-flash")
+        self.assertEqual(primary["thinkingConfig"], {"thinkingLevel": "low"})
+        self.assertNotIn("temperature", primary)
+        self.assertEqual(fallback["thinkingConfig"], {"thinkingLevel": "medium"})
+
     def test_gemini_38_uses_medium_thinking_without_temperature(self):
         with patch.object(gemini_reporter, "GEMINI_THINKGLEVEL", "medium"):
             config = gemini_reporter._generation_config_for_model("gemini-3.8-flash")
@@ -424,6 +438,62 @@ Let's structure the output exactly as requested.
         ranked = _rank_country_news(articles, "대만", "2026-09-03")
 
         self.assertEqual(ranked[0]["source"], "Reuters")
+
+    def _local(self, title, source, date="2026-12-21"):
+        return {"title": f"{title} - {source}", "source": source, "published_date": date}
+
+    def test_local_news_keeps_newsroom_reasons_and_drops_noise(self):
+        topics = {"close": [
+            self._local("日経平均大引け 3日続伸 956円高の6万1438円", "日本経済新聞"),
+            self._local("東証大引け 日経平均は3日続伸 自動車や防衛関連に買い", "日本経済新聞"),
+            self._local("日経平均21日大引け＝3日続伸、956円高の6万1438円", "株探"),
+            self._local("前場のランキング【値上がり率】", "株探"),
+            self._local("日銀利上げで銀行株に買い", "個人ブログ"),
+            self._local("東証大引け 日経平均は反落 半導体に売り", "読売新聞"),
+            self._local("東証大引け 自動車に買い", "読売新聞", "2026-12-18"),
+        ]}
+        titles = [a["title"] for a in select_local_news(topics, "일본", "2026-12-21", 1)]
+        self.assertEqual(titles[0], "東証大引け 日経平均は3日続伸 自動車や防衛関連に買い")
+        self.assertEqual(len(titles), 2)  # one reason headline + one level headline
+
+    def test_local_news_needs_a_market_date(self):
+        topics = {"close": [self._local("台股大漲 資安族群領漲", "中央社")]}
+        self.assertEqual(select_local_news(topics, "대만", "", 1), [])
+        self.assertEqual(len(select_local_news(topics, "대만", "2026-12-21", 1)), 1)
+
+    def test_local_news_drops_other_markets_and_unconfirmed_flow_amounts(self):
+        topics = {"flows": [
+            self._local("台股撈月重返3萬9關 外資加碼472億、三大法人買超602.88億元", "鉅亨網"),
+            self._local("外資強勢買超472億元 台積電領漲", "某部落格"),
+            self._local("三大法人買超台股219.96億元", "經濟日報"),
+            self._local("〈港股盤後〉恒指收漲 軟體股領漲", "鉅亨網"),
+            self._local("台股重挫1612點 外資賣超1073億", "經濟日報"),
+        ]}
+        titles = [a["title"] for a in select_local_news(topics, "대만", "2026-12-21", 1)]
+        self.assertEqual(titles, ["台股撈月重返3萬9關 外資加碼472億、三大法人買超602.88億元"])
+
+    def test_summary_feed_is_parsed_in_market_time_and_preferred(self):
+        feed = """<rss xmlns:News="x"><channel><item><title>台股大漲千點 資安股領漲</title>
+        <pubDate>Mon,21 Dec 2026 17:41:00  +0800</pubDate>
+        <description>&lt;p&gt;外資買超472億元。&lt;/p&gt; 《詳全文...》</description></item>
+        <item><title>broken date</title><pubDate>?</pubDate></item></channel></rss>""".encode()
+        articles = parse_feed(feed, "ETtoday", "대만")
+        self.assertEqual(len(articles), 1)
+        self.assertEqual(articles[0]["summary"], "外資買超472億元。")
+        self.assertEqual(articles[0]["published_date"], "2026-12-21")
+        topics = {"summaries": articles, "close": [self._local("台股收盤大漲千點 資安族群領漲 外資買超", "中央社")]}
+        self.assertEqual(select_local_news(topics, "대만", "2026-12-21", 1)[0]["source"], "ETtoday")
+
+    def test_outlet_name_does_not_count_as_market_relevance(self):
+        article = {"title": "China tech's rush for Singapore - Nikkei Asia", "source": "Nikkei Asia"}
+        self.assertFalse(_news_matches_market(_without_source(article), ["japan", "nikkei"], 1))
+        article = {"title": "Nikkei ends higher on chip rally - Nikkei Asia", "source": "Nikkei Asia"}
+        self.assertTrue(_news_matches_market(_without_source(article), ["japan", "nikkei"], 1))
+
+    def test_local_direction_does_not_read_yen_moves_as_stock_moves(self):
+        self.assertEqual(local_direction("日経平均 956円高"), 1)
+        self.assertEqual(local_direction("円安進行、1ドル162円台"), 0)
+        self.assertEqual(local_direction("台股重挫500點 外資賣超"), -1)
 
     def test_close_report_does_not_match_business_closure(self):
         self.assertFalse(

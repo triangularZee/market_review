@@ -14,10 +14,10 @@ from env_loader import load_repo_env
 
 load_repo_env()
 
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-helium")
 GEMINI_FALLBACK_MODELS = [
     model.strip()
-    for model in os.environ.get("GEMINI_FALLBACK_MODELS", "gemini-3.5-flash").split(",")
+    for model in os.environ.get("GEMINI_FALLBACK_MODELS", "gemini-3.8-flash,gemini-3.5-flash").split(",")
     if model.strip()
 ]
 GEMINI_API_KEY = os.environ.get("GOOGLE_AI_API_KEY", "")
@@ -30,12 +30,14 @@ GEMINI_MAX_RETRIES = int(os.environ.get("GEMINI_MAX_RETRIES", "2"))
 GEMINI_RETRY_SLEEP_SECONDS = float(os.environ.get("GEMINI_RETRY_SLEEP_SECONDS", "2"))
 GEMINI_THINKGLEVEL = os.environ.get(
     "GEMINI_THINKGLEVEL",
-    os.environ.get("GEMINI_THINKING_LEVEL", "medium"),
+    os.environ.get("GEMINI_THINKING_LEVEL", "low"),
 ).strip()
+FALLBACK_THINKING_LEVEL = "medium"  # the level the older Flash models were reviewed at
+THINKING_MODELS = ("gemini-3", "gemini-4", "gemini-helium")
 GEMINI_RETRY_STATUS_CODES = {429, 500, 502, 503, 504}
 
 REPORT_START_RE = re.compile(
-    r"(?m)^\s*\d{2}\.\d{2}\.\d{2}\s+(?:한국|미국|아시아|글로벌)\s+마감시황\s*$"
+    r"(?m)^\s*\d{2}\.\d{2}\.\d{2}\s+(?:한국|미국|아시아|글로벌|중국·홍콩|일본·대만)\s+마감시황\s*$"
 )
 SECTION_START_RE = re.compile(
     r"(?m)^\s*\[(?:한국|미국|아시아|중국|홍콩|일본|대만)\]\s*$"
@@ -67,11 +69,11 @@ def _generation_config_for_model(model: str) -> dict:
     generation_config = {
         "maxOutputTokens": GEMINI_MAX_OUTPUT_TOKENS,
     }
-    if not model.startswith("gemini-3"):
+    if not model.startswith(THINKING_MODELS):
         generation_config["temperature"] = GEMINI_TEMPERATURE
-    if GEMINI_THINKGLEVEL and model.startswith("gemini-3"):
+    elif GEMINI_THINKGLEVEL:
         generation_config["thinkingConfig"] = {
-            "thinkingLevel": GEMINI_THINKGLEVEL,
+            "thinkingLevel": GEMINI_THINKGLEVEL if model == GEMINI_MODEL else FALLBACK_THINKING_LEVEL,
         }
     return generation_config
 
@@ -122,16 +124,67 @@ def _request_gemini(payload: dict, model: str) -> dict:
     raise RuntimeError(f"Gemini request failed for {model}") from last_error
 
 
+ASIA = ("중국", "홍콩", "일본", "대만")
+
+
+def _asia_instruction(countries: tuple[str, ...]) -> str:
+    sections = ", ".join(f"[{country}]" for country in countries)
+    text = f"""
+아시아 리포트는 반드시 국가/지역별 독립 섹션으로 나누고, 다음 섹션만 이 순서로 쓰세요: {sections}
+이 리포트에서 가장 중요한 것은 "무엇이 올랐나"가 아니라 "왜 움직였나"입니다. 종목 나열보다 이유가 확인된 움직임을 먼저, 더 길게 쓰세요.
+각 섹션 구성은 다음과 같습니다.
+- <한 줄 평> 아래 "- ..." 한두 문장: 지수 방향과 그날의 핵심 이유. 국가별로 각각 쓰고 전체를 묶지 마세요.
+- 주요 지수: 지수와 등락률. 시장 전체 거래대금은 원자료나 현지매체에 명확히 있을 때만 1줄.
+- "거래대금 TOP10: 기업명(+/-등락률), ..." 1줄: <top_value_stocks:국가> 내용 그대로. 순위 원자료가 없으면 생략. 개별 종목의 거래대금은 쓰지 마세요.
+- Daily Review: 4~5개 bullet(홍콩과 대만은 6~7개). 이유가 다르면 bullet을 나누세요.
+- 각 국가의 마지막 bullet은 반드시 "그 밖의 업종:"으로 시작하고, 현지매체와 [마감 정리]가 크게 올랐거나 내렸다고 전한 업종, 외국인이 집중 매매한 업종 가운데 위에서 다루지 않은 것을 모두 적으세요. 없으면 생략하세요.
+단순 하락을 근거 없이 "차익실현"으로 단정하지 마세요. 섹터 등락 근거가 없으면 섹터 강세·약세를 쓰지 마세요.
+
+<news:국가:종목별> 사용 규칙:
+- 각 줄은 "종목(등락률): 그 종목을 다룬 당일 현지 기사 제목"이고, "요약:"은 그 기사의 첫머리입니다. 거기 적힌 이유는 그 종목에만 쓰세요.
+- 제목과 요약이 함께 있으면 요약을 따르세요. 요약에 "지난주", "12월 16일"처럼 이전에 있던 일로 나오면 당일의 이유로 쓰지 마세요.
+- 제목에 등락과 다른 소식이 나란히 적혀 있을 뿐이면 그 소식을 이유로 잇지 마세요. 기사가 "~를 호재로", "~를 배경으로"처럼 직접 연결한 것만 이유입니다.
+- 기사에 없는 회사 관계(지분 보유, 투자사, 모회사, 고객사 등)를 설명으로 덧붙이지 마세요. "소프트뱅크가 투자한 ○○"처럼 알고 있는 지식으로 수식하지 말고 "○○ 주가 상승 소식에"까지만 쓰세요. 요약에 있는 서로 다른 사실을 하나의 정책이나 계획인 것처럼 합치지 마세요. 법안·정책은 기사에 적힌 단계와 기관(예: 상원 가결)까지만 쓰세요.
+- 등락률이 크고 이유가 구체적인 종목(정책 결정, 계약, 신제품, 규제, 실적, 인수 등)부터 Daily Review에 쓰고, 무슨 일이 있었는지 알 수 있게 풀어 쓰세요. 예: "정부가 첫 방위산업 전략을 결정했다는 소식에 ○○(+7.8%)이 급등".
+- 제목이 "○○ 관련주"라는 분류나 등락 사실만 말하면 그것은 이유가 아닙니다. 업종 동반 움직임으로만 쓰세요.
+- 현지 용어는 뜻으로 옮기세요. 信创은 "IT 국산화", 概念股·概念은 "관련주"(개념주 아님), 創投·创投는 "벤처투자", 商业航天은 "상업용 우주", 內銀·內險은 "중국계 은행·보험주", 北水·南向資金은 "본토 자금", 國指는 "H지수", 美團은 "메이퇀". 漲停·涨停은 "상한가"("상한가 근접" 아님). "低轨32组卫星"처럼 组가 붙은 숫자는 개수가 아니라 "32번째 묶음"입니다.
+- 제목의 장중 등락률은 쓰지 말고, 종목 옆 괄호의 등락률을 쓰세요.
+- "이유 기사를 찾지 못한 종목"은 이유 없이 움직임만 짧게 쓰거나 생략하세요. 다른 종목의 이유를 빌려 쓰지 마세요.
+<news:국가:현지매체>는 현지 언론의 당일 제목이고, "요약:"은 그 기사의 첫머리입니다. 업종이 오르내린 이유가 있으면 한 줄 평과 Daily Review에 우선 반영하고, 여러 매체가 같은 이유를 들면 핵심 촉매로 보세요.
+현지 기사는 제목과 요약에 있는 사실만 쓰고, 한국어로 새로 쓰세요. 원문을 그대로 붙이지 마세요.
+현지매체의 여러 제목이나 요약이 급등·급락했다고 전한 업종은 거래대금 TOP10에 없어도 Daily Review에 업종 이름으로 한 번 쓰세요. 외국인이 집중적으로 사거나 판 업종도 같습니다. 등락률이 원자료에 없는 종목은 이름을 쓰지 마세요.
+"""
+    if "중국" in countries:
+        text += """
+중국은 [중국] 섹션 안에서 상해와 심천을 구분하세요. TOP10은 "상해 거래대금 TOP10", "심천 거래대금 TOP10"로 나눠 쓰고, Daily Review는 상해와 심천을 각각 2~3개 bullet로 쓰세요. 상해는 대형주·정책·반도체 흐름을, 심천은 성장주·기술주 흐름을 중심으로 쓰세요.
+"""
+    if "홍콩" in countries:
+        text += """
+홍콩은 현지 마감 기사와 요약에 있는 항셍테크지수 등락률, 시장 전체 거래대금(홍콩달러), 본토 자금(南向資金·北水) 순매수를 "주요 지수"에 단위와 함께 쓰세요. 매체마다 금액이 조금 다르면 "약 14억 홍콩달러"처럼 쓰세요.
+홍콩 Daily Review는 AI·플랫폼, 자동차, 바이오, 반도체, 금융·귀금속·소비재 가운데 재료가 있는 업종을 하나씩 나눠, 업종이 움직인 이유와 대표 종목을 함께 쓰세요. 원자료에 없는 종목도 마감 기사(收市·收報·收漲·收评)에 종가 등락률이 있으면 "샤오펑(약 +13%)"처럼 쓸 수 있습니다. 단, 그 등락률을 여러 기사가 다르게 적었으면 쓰지 마세요.
+"""
+    if "대만" in countries:
+        text += """
+<taiwan_sectors>는 거래소 업종지수, <taiwan_flows>는 거래소가 집계한 수급입니다. 수급 금액이 기사와 다르면 <taiwan_flows>를 따르고 기사 금액은 쓰지 마세요. 주요 지수에 강한 업종 3개와 약한 업종 1~2개를 등락률과 함께 쓰세요. 오른 업종을 "약세"라고 쓰지 말고 "상승 폭 작음"으로 쓰세요.
+대만 Daily Review는 지수와 수급, 반도체·ASIC, 서버·전자부품, 통신·위성, 보안·로봇, 금융·전통업종 가운데 재료가 있는 것을 하나씩 나눠 쓰고, 업종지수 등락률을 근거로 넣으세요.
+대만 현지매체에 외국인(外資)·3대 법인(三大法人) 순매수 금액이 있으면 "외국인 000억 대만달러 순매수"처럼 단위를 밝혀 한 번만 쓰세요. 1億은 1억입니다. 장중 수치와 종가 수치가 다르면 raw data의 종가를 따르세요.
+대만 기업명은 한자 원문 대신 영어명으로 쓰세요. 예: 台積電은 TSMC, 聯發科는 MediaTek, 聯電은 UMC. 資安은 "보안", 網通은 "네트워크 장비"로 쓰세요.
+월선(月線)은 "20일 이동평균선", 收復·탈환은 "회복"으로 쓰세요.
+"""
+    return text
+
+
 def build_prompt(
     context: str,
     region: str = "all",
     report_date: str | None = None,
+    countries: tuple[str, ...] | None = None,
 ) -> str:
     date_title = _format_report_date(report_date)
     title_map = {
         "korea": f"{date_title} 한국 마감시황",
         "us": f"{date_title} 미국 마감시황",
-        "other": f"{date_title} 아시아 마감시황",
+        "other": f"{date_title} {'·'.join(countries) if countries else '아시아'} 마감시황",
         "all": f"{date_title} 글로벌 마감시황",
     }
     report_title = title_map.get(region, f"{date_title} 글로벌 마감시황")
@@ -148,23 +201,7 @@ def build_prompt(
 """
     other_instruction = ""
     if region in {"all", "other"}:
-        other_instruction = """
-그외 시장 리포트는 반드시 국가/지역별로 나누세요:
-[중국], [홍콩], [일본], [대만]
-각 국가/지역 아래에 주요 지수, 상승/하락 섹터, Daily Review를 2~4개 bullet로 압축하세요.
-각 국가/지역의 상승/하락 섹터 바로 아래에 "거래대금 TOP10: 기업명(+/-등락률), ..." 형식으로 <top_value_stocks:국가> 내용을 쓰세요. 해당 시장의 순위 원자료가 없으면 그 줄을 생략하세요. 섹터 등락 근거가 없으면 상승/하락 섹터도 생략하세요.
-중국은 [중국] 섹션 안에서 상해와 심천을 반드시 구분하세요. 거래대금 TOP10은 "상해 거래대금 TOP10", "심천 거래대금 TOP10"으로 나눠 쓰고, Daily Review도 상해 2줄과 심천 2줄을 각각 작성하세요.
-중국 Daily Review는 각 시장별로 더 풍부하게 쓰세요. 상해는 대형 가치주·정책·전력/반도체/소재 흐름을, 심천은 성장주·AI 하드웨어·전기차/부품·중소형주 위험선호를 구분해 해석하세요.
-홍콩/일본/대만은 각각 독립 섹션으로 유지하세요.
-각 국가/지역 섹션마다 반드시 <한 줄 평>을 넣고, 바로 아래 "- ..." 한 문장으로 해당 국가의 핵심 장세를 요약하세요.
-한 줄 평은 raw data를 중심으로 쓰고, 직접 부합하는 뉴스가 있을 때만 "AI 반도체 랠리", "환율 부담", "정책 기대" 같은 원인을 덧붙이세요. 단순 하락을 근거 없이 "차익실현"으로 단정하지 마세요.
-전체 시장을 묶은 한 줄 평이 아니라 국가별 한 줄 평을 각각 작성하세요.
-개별 종목 거래대금은 쓰지 마세요. 예: "거래대금: TSMC(...), ..." 같은 줄은 금지합니다.
-거래대금은 시장 전체 합계가 원자료에 명확히 있을 때만 1줄로 쓰고, 없으면 생략하세요.
-Daily Review는 매 bullet마다 문장 구조를 다르게 쓰세요. 지수 방향, 섹터 확산/쏠림, 정책·매크로·환율·AI/반도체 모멘텀, 차익실현/방어주 흐름을 섞어 해석하세요.
-세 bullet 모두 "A와 B가 강세/약세" 식의 종목 나열로 반복하지 마세요.
-대만 기업명은 한자 원문 대신 영어명으로 쓰세요. 예: 台積電은 TSMC, 聯發科는 MediaTek, 聯電은 UMC.
-"""
+        other_instruction = _asia_instruction(countries or ASIA)
     us_instruction = ""
     if region in {"all", "us"}:
         us_instruction = """
@@ -188,8 +225,22 @@ Daily Review는 매 bullet마다 문장 구조를 다르게 쓰세요. 지수 �
 - TOP5 원자료가 없으면 "데이터 없음" 줄을 만들지 말고 완전히 생략하세요. 뉴스, 과거 응답, 추정값으로 TOP5를 만들지 마세요.
 - 선물/주식선물/달러선물 수급은 원자료에 있을 때만 쓰세요. 없으면 "데이터 없음" 줄을 만들지 말고 생략하세요.
 """
+    telegram_instruction = ""
+    if "<telegram:" in context:
+        telegram_instruction = """
+<telegram:국가> 재료 사용 규칙 (시장 참여자 채널과 증권사 마감 정리에서 모은 당일 소식):
+- 위 근거 우선순위 6~8번의 "뉴스"에 이 재료도 포함합니다. 뉴스 제목이 없어도 아래 표현 수위를 지키면 이유로 쓸 수 있습니다.
+- [A·…·원인 후보]: 공시나 여러 출처로 확인된 소식입니다. 해당 종목·업종의 주가 방향과 맞을 때 "~ 영향으로"라고 쓸 수 있습니다.
+- [B·…·원인 후보]와 [마감 정리]: 단정하지 말고 "~ 기대 거론", "~를 배경으로 보는 해석"처럼 쓰세요. <한 줄 평>에서도 같으며, 이 재료만 근거일 때 "힘입어", "~로 인해", "견인"은 쓰지 마세요.
+- [의견], [증권사 의견], [원인 아님]은 주가가 움직인 이유로 쓰지 마세요.
+- 소식의 방향이 실제 등락과 다르면 쓰지 마세요. 맞는 재료가 없으면 이유를 만들지 말고 움직임만 쓰세요.
+- [마감 정리]는 급등·급락한 업종과 종목의 이유를 찾을 때 가장 먼저 보세요. 그 안의 등락률은 쓸 수 있지만 raw data와 다르면 raw data를 따르세요.
+- [마감 정리]의 "·" 줄 하나가 업종 하나입니다. 그 줄의 이유는 그 줄에 적힌 종목에만 쓰세요. 이유와 등락률이 함께 적힌 줄은 모두 확인된 업종 움직임으로 보고, 오른 폭이 큰 업종을 빠뜨리지 말고 업종별로 나눠 쓰세요.
+- [개장 전] 소식은 전일 또는 주말 소식임을 알 수 있게 쓰세요.
+- 재료의 문장을 옮기지 말고 새로 쓰세요. 채널·증권사 이름, "텔레그램", 등급 기호, 목표주가, 투자의견은 쓰지 마세요.
+"""
     return f"""당신은 텔레그램용 글로벌 시장 데일리 브리프를 쓰는 한국어 애널리스트입니다.
-아래 수집 데이터를 바탕으로 3,500자 이내의 매우 컴팩트한 메시지를 작성하세요.
+아래 수집 데이터를 바탕으로 {"3,000" if countries else "3,500"}자 이내의 매우 컴팩트한 메시지를 작성하세요.
 
 근거 사용 우선순위:
 1. 지수·등락률·거래대금·수급·상승/하락 종목 등 구조화된 raw data로 먼저 "무엇이 움직였는지" 확정하세요.
@@ -204,6 +255,11 @@ Daily Review는 매 bullet마다 문장 구조를 다르게 쓰세요. 지수 �
 10. <한 줄 평> 첫 문장은 지수·주도/부진 섹터와 핵심 뉴스 촉매를 결합하고, 두 번째 문장은 거래대금 상위 종목의 확산 또는 쏠림을 설명하세요.
 11. Daily Review는 가격만 재진술하지 마세요. 관련 뉴스가 있으면 1개 bullet에서 "뉴스 촉매 → 해당 섹터·종목 반응 → 지수 영향" 순서로 연결하고, 나머지 bullet은 raw data의 반대편 흐름이나 시장 내부 차별화를 설명하세요.
 12. 뉴스 제목에 없는 세부 수치·발언·정책 내용을 만들어내지 말고, 리포트 본문에 매체 이름이나 출처 목록을 나열하지 마세요.
+13. 이유는 재료에 그 이유와 함께 이름이 적힌 종목·업종에만 붙이세요. 이유가 서로 다른 종목을 "수주 및 정책 이슈"처럼 뭉뚱그린 이유 하나로 묶지 말고, 문장을 나눠 각자의 이유를 쓰거나 이유 없이 움직임만 쓰세요. 이유가 한 종목에만 있으면 그 종목만 따로 쓰고, 같은 업종이라는 이유로 다른 종목을 같은 문장에 붙이지 마세요.
+14. 이유가 없는 종목에 "투자 포트폴리오 모멘텀 보유"처럼 회사 소개나 막연한 말을 이유 대신 넣지 마세요. "강세에 힘입어 급등"처럼 움직임을 움직임의 이유로 쓰지도 마세요.
+15. 주가나 투자심리에 미친 영향을 말하지 않는 소식(상장 추진, 인수·조직 개편, 신제품 등)을 지수나 시장 전체가 움직인 이유로 쓰지 마세요. "투자심리 개선", "매물 출회"도 재료에 그렇게 적혀 있을 때만 쓰세요.
+16. 서로 다른 두 사실을 "~ 속에", "~와 맞물려", "~ 가운데"로 이어 원인처럼 보이게 하지 마세요. 재료가 직접 연결하지 않았으면 문장을 나누세요. 예: 수출 증가와 환율 하락, 한 회사의 조직 개편과 업종 전체의 강세.
+17. 기사에 며칠 전 날짜의 등락이나 사건이 나오면 당일의 이유로 쓰지 마세요.
 
 대상 범위: {region}
 기준일: {date_title}
@@ -211,7 +267,7 @@ Daily Review는 매 bullet마다 문장 구조를 다르게 쓰세요. 지수 �
 {other_instruction}
 {us_instruction}
 {korea_instruction}
-
+{telegram_instruction}
 수집 데이터:
 {context}
 
@@ -248,12 +304,14 @@ Daily Review
 • 인노라이트(+8.28%)와 캠브리콘(+6.49%)은 AI 수요 기반 실적 성장으로 시장 상승을 견인, 하락은 CATL(-3.33%)과 중국농업은행(-0.44%) 주도.
 
 작성 규칙:
+- 문체는 제목과 숫자 줄을 뺀 모든 문장(<한 줄 평>, 주요 지수 설명, Daily Review)에서 개조식으로 통일하세요. 문장을 "상승", "마감", "기록", "부진", "유입", "거론"처럼 명사로 끝내세요. "~습니다", "~했다", "~보였음", "~했음", "~됨"은 쓰지 마세요. 한 bullet에 문장이 둘이면 둘 다 명사로 끝내세요.
+  예: "HBM4 검사장비 공급계약 공시 영향으로 유니테스트(+6.95%) 상승", "반도체 장비주는 수출규제 우려로 약세. 엔비디아(+0.16%)는 상승 마감".
 - 텔레그램 메시지로 바로 보낼 수 있게 불필요한 표, 구분선, 출처 목록, 면책문구를 쓰지 마세요.
 - 첫 줄 제목은 반드시 "{report_title}"로 쓰세요.
 - <한 줄 평> 아래 문장은 모두 "- "로 시작하세요. bullet 없이 평문으로 쓰지 마세요.
 - 수치는 원자료에 있는 것만 쓰고 만들지 마세요.
 - 뉴스 제목에 붙은 발행일과 기준일을 비교하세요. 기준일에서 벗어난 뉴스나 다른 국가 뉴스는 사용하지 마세요.
-- 뉴스 클리핑에 등장했어도 raw data에서 확인되지 않는 섹터 강세·약세를 사실처럼 쓰지 마세요.
+- 뉴스 클리핑에 등장했어도 raw data에서 확인되지 않는 섹터 강세·약세를 사실처럼 쓰지 마세요. 단, 현지매체나 [마감 정리]가 당일 급등·급락했다고 전한 업종은 확인된 것으로 보고, 업종 이름으로 Daily Review에 반드시 한 구절 넣으세요.
 - "글로벌 기술주 약세 연동", "차익실현", "투자심리 회귀" 같은 상투적 원인은 관련 지수·종목·뉴스 근거가 컨텍스트에 있을 때만 쓰세요.
 - 수급 숫자나 TOP5를 뉴스 기반 추정값으로 만들지 마세요. 원자료가 없으면 해당 항목을 생략하세요.
 - 사용자에게 "어떤 수치가 안 맞는지 알려달라", "원인 파악이 빠르다" 같은 질문이나 진단 문구를 쓰지 마세요. 리포트 본문만 쓰세요.
@@ -269,6 +327,15 @@ Daily Review
 - "**Korea**", "**US**", "**Other**" 같은 영어 모듈명으로 섹션을 만들지 마세요. 반드시 [한국], [미국], [아시아] 또는 [중국]처럼 한국어 섹션명을 쓰세요.
 - "---" 같은 구분선, 마크다운 코드펜스, 완료/성공/전송 안내 문장은 리포트 본문이 아니므로 쓰지 마세요.
 """
+
+
+NOT_NOTE_STYLE = re.compile(r"(?:니다|[었았했였됐]다|음|됨|함)[.)\s]*$")
+
+
+def lines_not_in_note_style(report: str) -> list[str]:
+    """Sentences that do not end in a noun, for the log; the wording itself is left alone."""
+    sentences = [s for line in report.splitlines() for s in re.split(r"(?<=[가-힣)])\.\s+", line.strip())]
+    return [s for s in sentences if NOT_NOTE_STYLE.search(s) and not re.search(r"(?:다음|처음|마음)[.\s]*$", s)]
 
 
 def _clean_response(text: str, allow_korea_top5: bool = True) -> str:
@@ -335,11 +402,12 @@ def generate_report(
     context: str,
     region: str = "all",
     report_date: str | None = None,
+    countries: tuple[str, ...] | None = None,
 ) -> str:
     if not GEMINI_API_KEY:
         raise ValueError("GOOGLE_AI_API_KEY 환경변수가 필요합니다.")
 
-    prompt = build_prompt(context, region, report_date)
+    prompt = build_prompt(context, region, report_date, countries)
     last_error: Exception | None = None
     models = _models_to_try()
 
@@ -350,6 +418,11 @@ def generate_report(
         }
         try:
             result = _request_gemini(payload, model)
+            usage = result.get("usageMetadata") or {}
+            print(
+                f"[gemini] {model} 입력 {usage.get('promptTokenCount', 0)} · 출력 {usage.get('candidatesTokenCount', 0)}"
+                f" · 생각 {usage.get('thoughtsTokenCount', 0)} 토큰"
+            )
             candidates = result.get("candidates") or []
             if not candidates:
                 raise ValueError(f"Gemini 응답 없음: {result}")

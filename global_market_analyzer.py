@@ -8,6 +8,7 @@ API: https://api.stock.naver.com/stock/exchange/{SHANGHAI|SHENZHEN|HONG_KONG|TOK
 (예전 https://stock.naver.com/api/foreign/market/stock/global 은 2026-12-03부터 404)
 """
 
+import re
 import requests
 import pandas as pd
 from collections import Counter
@@ -201,9 +202,59 @@ def fetch_all_asian_markets() -> dict[str, pd.DataFrame]:
     return results
 
 
+# Taiwan Stock Exchange sector indices (composites such as 電子工業類 are left out).
+TAIWAN_SECTORS = {
+    "半導體類": "반도체", "電腦及週邊設備類": "컴퓨터·주변기기", "光電類": "광전", "通信網路類": "통신네트워크",
+    "電子零組件類": "전자부품", "電子通路類": "전자유통", "資訊服務類": "정보서비스", "其他電子類": "기타전자",
+    "金融保險類": "금융보험", "航運類": "해운·항공", "塑膠類": "플라스틱", "鋼鐵類": "철강", "水泥類": "시멘트",
+    "食品類": "식품", "紡織纖維類": "섬유", "電機機械類": "전기기계", "電器電纜類": "전선", "化學類": "화학",
+    "生技醫療類": "바이오·의료", "玻璃陶瓷類": "유리·세라믹", "造紙類": "제지", "橡膠類": "고무", "汽車類": "자동차",
+    "建材營造類": "건설", "觀光餐旅類": "관광", "貿易百貨類": "유통", "油電燃氣類": "전력·가스", "綠能環保類": "친환경",
+    "數位雲端類": "디지털·클라우드", "居家生活類": "생활용품",
+}
+
+
+def parse_taiwan_sectors(data: dict) -> list[tuple[str, float]]:
+    """[(업종, 등락률)] from the exchange's index table, strongest first."""
+    sectors = []
+    for table in data.get("tables", []):
+        if "價格指數(臺灣證券交易所)" not in str(table.get("title", "")):
+            continue
+        for row in table.get("data") or []:
+            name = TAIWAN_SECTORS.get(str(row[0]).strip().removesuffix("指數"))
+            try:
+                sectors.append((name, float(str(row[4]).replace(",", "")))) if name else None
+            except (ValueError, IndexError):
+                continue
+    return sorted(sectors, key=lambda item: item[1], reverse=True)
+
+
+def fetch_taiwan_flows(date: str) -> dict[str, float]:
+    """Net buying by institution in 억 대만달러, as the exchange reports it; {} when unavailable."""
+    day = date.replace("-", "")
+    try:
+        data = requests.get(
+            "https://www.twse.com.tw/rwd/zh/fund/BFI82U",
+            params={"response": "json", "dayDate": day, "type": "day"},
+            headers=NAVER_HEADERS, timeout=10,
+        ).json()
+        if not day or str(data.get("date", "")) != day:
+            return {}
+        net = {str(row[0]): float(str(row[3]).replace(",", "")) / 1e8 for row in data.get("data") or []}
+        total = net["合計"]
+        return {
+            "외국인": net["外資及陸資(不含外資自營商)"], "투신": net["投信"],
+            "자영상": sum(v for k, v in net.items() if k.startswith("自營商")), "3대 법인 합계": total,
+        }
+    except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
+        print(f"  [대만] 수급 조회 실패: {type(exc).__name__}")
+        return {}
+
+
 def fetch_taiwan_market_data(top_n: int = 50) -> tuple[pd.DataFrame, dict]:
     """대만 TAIEX와 거래대금 상위 종목을 글로벌 모듈 내부에서 수집."""
     taiex = {}
+    sectors = []
     try:
         resp = requests.get(
             "https://www.twse.com.tw/exchangeReport/MI_INDEX",
@@ -212,6 +263,7 @@ def fetch_taiwan_market_data(top_n: int = 50) -> tuple[pd.DataFrame, dict]:
             timeout=10,
         )
         data = resp.json()
+        sectors = parse_taiwan_sectors(data)
         index_rows = []
         if "data1" in data:
             index_rows.extend(data.get("data1", []))
@@ -240,6 +292,23 @@ def fetch_taiwan_market_data(top_n: int = 50) -> tuple[pd.DataFrame, dict]:
     except Exception as e:
         print(f"  [대만] TAIEX 조회 실패: {e}")
 
+    # The exchange's own table carries its date and is ready first. Cnyes keeps showing the
+    # previous session for a while, so it is only a fallback and must be of the same day.
+    day = taiex.get("date", "")
+    ranking = _fetch_taiwan_twse_ranking(top_n, day)
+    if not _valid_taiwan_ranking(ranking):
+        print("  [대만] TWSE 순위를 쓸 수 없어 Cnyes를 확인합니다.")
+        ranking = _fetch_taiwan_cnyes_ranking(top_n, day)
+        if not _valid_taiwan_ranking(ranking):
+            ranking = pd.DataFrame()
+
+    ranking.attrs["taiex"] = taiex
+    ranking.attrs["sectors"] = sectors
+    ranking.attrs["flows"] = fetch_taiwan_flows(taiex.get("date", ""))
+    return ranking, taiex
+
+
+def _fetch_taiwan_cnyes_ranking(top_n: int = 50, day: str = "") -> pd.DataFrame:
     ranking = pd.DataFrame()
     try:
         resp = requests.get(
@@ -248,6 +317,10 @@ def fetch_taiwan_market_data(top_n: int = 50) -> tuple[pd.DataFrame, dict]:
             timeout=15,
         )
         resp.encoding = "utf-8"
+        shown = re.findall(r"20\d\d-\d\d-\d\d", resp.text)
+        if day and (not shown or max(shown) != day):
+            print(f"  [대만] Cnyes 순위가 {day} 자료가 아니라 쓰지 않습니다 ({max(shown) if shown else '날짜 없음'})")
+            return ranking
         tables = pd.read_html(StringIO(resp.text), encoding="utf-8")
         if tables:
             ranking = max(tables, key=len).head(top_n).reset_index(drop=True)
@@ -258,13 +331,7 @@ def fetch_taiwan_market_data(top_n: int = 50) -> tuple[pd.DataFrame, dict]:
             ranking = ranking.rename(columns=rename)
     except Exception as e:
         print(f"  [대만] 거래대금 순위 수집 실패: {e}")
-
-    if not _valid_taiwan_ranking(ranking):
-        print("  [대만] Cnyes 순위 데이터가 유효하지 않아 TWSE 공식 데이터로 대체합니다.")
-        ranking = _fetch_taiwan_twse_ranking(top_n)
-
-    ranking.attrs["taiex"] = taiex
-    return ranking, taiex
+    return ranking
 
 
 def _valid_taiwan_ranking(df: pd.DataFrame) -> bool:
@@ -292,8 +359,8 @@ def _signed_taiwan_change(sign, change) -> str:
     return text
 
 
-def _fetch_taiwan_twse_ranking(top_n: int = 50) -> pd.DataFrame:
-    """cnyes 장애 시 TWSE 공식 일일 전체 종목 데이터로 거래대금 순위를 대체."""
+def _fetch_taiwan_twse_ranking(top_n: int = 50, day: str = "") -> pd.DataFrame:
+    """TWSE 공식 일일 전체 종목 데이터로 만든 거래대금 순위 (ETF 제외). day 와 다른 날짜면 빈 표."""
     try:
         resp = requests.get(
             "https://www.twse.com.tw/exchangeReport/MI_INDEX",
@@ -302,6 +369,9 @@ def _fetch_taiwan_twse_ranking(top_n: int = 50) -> pd.DataFrame:
             timeout=20,
         )
         data = resp.json()
+        if day and str(data.get("date", "")) != day.replace("-", ""):
+            print(f"  [대만] TWSE 순위가 {day} 자료가 아니라 쓰지 않습니다 ({data.get('date')})")
+            return pd.DataFrame()
         target = None
         for table in data.get("tables", []):
             fields = table.get("fields") or []
@@ -334,6 +404,8 @@ def _fetch_taiwan_twse_ranking(top_n: int = 50) -> pd.DataFrame:
                 errors="coerce",
             )
             df = df[df["_거래대금숫자"].gt(0) & df["종목명"].astype(str).str.strip().ne("")]
+            if "종목코드" in df.columns:
+                df = df[~df["종목코드"].astype(str).str.startswith("00")]
             df = df.sort_values("_거래대금숫자", ascending=False).head(top_n)
             df = df.drop(columns=["_거래대금숫자"])
         return df.reset_index(drop=True)

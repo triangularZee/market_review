@@ -27,20 +27,46 @@ to EC2 through `git pull`. Only add these to `.env` when you intentionally need
 a server-local override:
 
 ```text
-GEMINI_MODEL=gemini-3.8-flash
-GEMINI_FALLBACK_MODELS=gemini-3.5-flash
+GEMINI_MODEL=gemini-helium
+GEMINI_FALLBACK_MODELS=gemini-3.8-flash,gemini-3.5-flash
 GEMINI_TEMPERATURE=0.35
 GEMINI_MAX_OUTPUT_TOKENS=8192
 GEMINI_MAX_RETRIES=2
-GEMINI_THINKGLEVEL=medium
+GEMINI_THINKGLEVEL=low
 ```
 
-Gemini 3.8 Flash supports `low`, `medium`, or `high`; `minimal` is not
-supported. Leave `GEMINI_THINKGLEVEL` blank to omit `thinkingConfig`. The
+`GEMINI_THINKGLEVEL` applies to `GEMINI_MODEL`; fallback models always use `medium`. Leave `GEMINI_THINKGLEVEL` blank to omit `thinkingConfig`. The
 previous `GEMINI_THINKING_LEVEL` name is still accepted for backward
 compatibility.
 `GEMINI_FALLBACK_MODELS` is a comma-separated fallback list used when the
 primary model returns 404 or keeps failing with 429/5xx errors.
+
+Japan and Taiwan reviews also read local-language headlines
+(`modules/asia_local_news.py`). Japanese article summaries come from Bing News RSS,
+whose terms limit it to personal, non-commercial use. To turn that feed off:
+
+```text
+LOCAL_NEWS_BING=0
+```
+
+`--region other` sends two messages (China·Hong Kong, Japan·Taiwan). For the stocks that
+moved most, `modules/asia_mover_news.py` looks up same-day local headlines, so the review
+can say why; stocks without such a headline are reported without a reason. It uses the
+same Bing switch for summaries (Hong Kong, Japan, Taiwan).
+
+The Korea, China and US reviews can also use the daily Telegram digest written by
+sector_weekly (`modules/telegram_digest.py`). Without a valid file for the trading
+day the review is written as before.
+
+```text
+DIGEST=off                              # ignore the digest
+DIGEST_DIR=/srv/market_digest/outbox    # read-only shared folder, files kept 7 days
+DIGEST_GRADES=A,B                       # A only when other people receive the review
+```
+
+```bash
+python main.py --region korea --wait-digest 18:22 --save-dir out   # no --send-telegram: compare only
+```
 
 ## Run
 
