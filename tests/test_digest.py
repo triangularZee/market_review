@@ -97,19 +97,55 @@ class DigestTest(unittest.TestCase):
         self.assertIn("[A·장중·원인 후보] 유니테스트(+6.10%): ", text)
         self.assertNotIn("SK하이닉스(", text)
 
-    def test_quotes_from_another_day_are_ignored(self):
+    def changes(self, quotes, charts, codes=("000660", "086390"), date="20261221"):
         class Response:
+            def __init__(self, body):
+                self.body = body
+
             def raise_for_status(self):
                 pass
 
             def json(self):
-                return {"datas": [
-                    {"itemCode": "000660", "fluctuationsRatio": "-2.80", "localTradedAt": "2026-12-21T16:10:00+09:00"},
-                    {"itemCode": "086390", "fluctuationsRatio": "6.10", "localTradedAt": "2026-12-18T16:10:00+09:00"},
-                ]}
+                return self.body
 
-        with patch.object(td.requests, "get", return_value=Response()):
-            self.assertEqual(td.fetch_changes(["000660", "086390"], "20261221"), {"000660": "-2.80%"})
+        def get(url, **_):
+            if url.startswith(td.PRICE_URL):
+                return Response({"datas": quotes})
+            return Response(charts[url.split("/item/")[1].split("/")[0]])
+
+        with patch.object(td.requests, "get", side_effect=get):
+            return td.fetch_changes(list(codes), date)
+
+    @staticmethod
+    def quote(code, price, moved, day="2026-12-21", **extra):
+        return {"itemCode": code, "closePrice": price, "compareToPreviousClosePrice": moved,
+                "localTradedAt": f"{day}T18:10:00+09:00", **extra}
+
+    def test_change_is_the_regular_close_not_the_after_hours_quote(self):
+        ticks = [{"localDateTime": f"20261221{at}00", "currentPrice": p} for at, p in
+                 (("1519", 1180000.0), ("1530", 1182000.0), ("1540", 1179000.0), ("1810", 1178000.0))]
+        found = self.changes([self.quote("000660", "1,178,000", "-69,000")], {"000660": ticks})
+        self.assertEqual(found, {"000660": "-5.21%"})
+
+    def test_later_closing_time_is_respected(self):
+        ticks = [{"localDateTime": f"20261221{at}00", "currentPrice": p} for at, p in (("1530", 100.0), ("1630", 110.0))]
+        late = self.quote("000660", "112", "12", stockExchangeType={"endTime": "1630"})
+        self.assertEqual(self.changes([late], {"000660": ticks}), {"000660": "+10.00%"})
+
+    def test_no_number_when_the_close_or_the_day_is_missing(self):
+        quotes = [self.quote("000660", "100", "1"), self.quote("086390", "100", "1", day="2026-12-18")]
+        self.assertEqual(self.changes(quotes, {"000660": []}), {})
+        self.assertEqual(self.changes(quotes, {"000660": {"error": 1}}), {})
+
+    def test_news_that_never_mentions_a_price_is_not_a_reason(self):
+        morocco = item(grade="B", text_internal="모로코, 방산 '40% 자국 생산' 내걸었다. 산업단지 2곳 조성")
+        moved = item(grade="B", text_internal="수출 규제 우려에 반도체주 동반 약세")
+        view = item(grade="B", text_internal="최근 조정은 2027년 미국 증시 강력한 상승의 발판")
+        self.assertNotIn("원인 후보", td.block(digest(items=[view]), "한국"))
+        text = td.block(digest(items=[morocco, moved, item()]), "한국")
+        self.assertIn("[B·장중·주가 언급 없는 소식] 모로코", text)
+        self.assertIn("[B·장중·원인 후보] 수출 규제", text)
+        self.assertIn("[A·장중·원인 후보] 유니테스트", text)
 
     def test_grade_filter_for_wider_audiences(self):
         with patch.dict(os.environ, {"DIGEST_GRADES": "A"}):
@@ -127,8 +163,8 @@ class DigestTest(unittest.TestCase):
         self.assertEqual(td.drop_copied_lines("본문", [broken]), "본문")
 
     def test_prompt_rules_appear_only_with_digest(self):
-        self.assertNotIn("원인 후보", build_prompt("[한국]", "korea"))
-        self.assertIn("원인 후보", build_prompt("[한국]" + td.block(digest(), "한국"), "korea"))
+        self.assertNotIn("원인 후보]", build_prompt("[한국]", "korea"))
+        self.assertIn("원인 후보]", build_prompt("[한국]" + td.block(digest(), "한국"), "korea"))
 
 
 if __name__ == "__main__":

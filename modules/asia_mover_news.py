@@ -15,6 +15,7 @@ import unicodedata
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from datetime import time as time_of_day
 from email.utils import parsedate_to_datetime
 from html import unescape
 from urllib.parse import quote
@@ -23,7 +24,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import requests
 
-from modules.asia_local_news import _cut, _is_repeat, _plain
+from modules.asia_local_news import _cut, _is_repeat, _plain, _tokens
 
 KST = ZoneInfo("Asia/Seoul")
 HEADERS = {"User-Agent": "Mozilla/5.0"}
@@ -46,6 +47,17 @@ MARKET_QUERIES = {
 CLOSE_SUMMARIES = {"홍콩": ("恒指 收報 科技指數 成交", "港股 收升 OR 收跌 科指")}
 CLOSED = re.compile(r"收市|收報|收升|收跌|收漲|收盤|收評|全日|\d點$")
 HONG_KONG = re.compile(r"港股|恒指|恆指|恒生|科指")
+# (session opens, closes) in KST. Google stamps many of the previous day's closing reports
+# after midnight, so the date alone lets them in. Hong Kong papers keep updating one page
+# through the day, so its closing reports carry an earlier time and only the opening counts.
+SESSION = {"중국": (time_of_day(10, 30), time_of_day(16, 0)), "홍콩": (time_of_day(10, 30), None)}
+CLOSING_REPORT = re.compile(r"收评|收盘|收市|复盘|晚间")
+_INDEX = r"沪指|上证指数|上证综指|[三四]大指数|[三四]大股指|主要指数|深成指|创业板|创指|双创|科创50"
+INDEX_NAME = re.compile(_INDEX)
+INDEX_CLAUSE = re.compile(rf"[^，,。；;！!：:|]*(?:{_INDEX}|A股)[^，,。；;！!|]*")
+SECTOR_NAME = re.compile(r"([\u4e00-\u9fffA-Z]{2,8}?)(?:等)?(?:板块|概念|产业链|股|题材)")
+INDEX_UP = re.compile(r"[收上飘微]涨|涨[\d.超逾]|收红|飘红|走高|走强|反弹|拉升|收复|齐涨|涨逾")
+INDEX_DOWN = re.compile(r"[收下齐]跌|跌[\d.超逾]|收绿|飘绿|走低|走弱|杀跌|跳水|失守|跌破")
 SCAN, BY_TURNOVER, BY_MOVE = 20, 2, 5
 # A short name that is also the start of another company's name.
 LONGER_NAMES = {"南亞": ("南亞科", "南亞電")}
@@ -246,6 +258,53 @@ def _search_summaries(query: str, country: str, length: int = 220) -> list[dict]
     return articles
 
 
+def _this_session(article: dict, country: str, date: str) -> bool:
+    """Published on the day and, where the hours are known, after that session opened."""
+    published = article["published"]
+    if published.strftime("%Y-%m-%d") != date or published > _now():
+        return False
+    opens, closes = SESSION.get(country, (None, None))
+    if closes and CLOSING_REPORT.search(article["title"]):
+        return published.time() >= closes
+    return not opens or published.time() >= opens
+
+
+def confirmed_today(articles: list[dict]) -> list[dict]:
+    """Google sometimes stamps an old story with today's time. A headline that states an index
+    move was already compared with today's; one that names only a sector counts when such a
+    headline names the sector too."""
+    dated = [a for a in articles if INDEX_NAME.search(a["title"])]
+    said = " ".join(a["title"] for a in dated)
+    return [
+        a for a in articles
+        if a in dated or any(name in said for name in SECTOR_NAME.findall(a["title"]) if name != "A")
+    ]
+
+
+def about_another_day(title: str, date: str, earlier: list[str]) -> bool:
+    """Yesterday's story again: it names another date, or the same headline ran before today's open."""
+    _, month, day = (int(part) for part in date.split("-"))
+    if any((int(m), int(d)) != (month, day) for m, d in re.findall(r"(\d{1,2})月(\d{1,2})日", title)):
+        return True
+    tokens = _tokens(title)
+    return any(
+        len(tokens & other) >= 0.8 * max(min(len(tokens), len(other)), 1) for other in map(_tokens, earlier)
+    )
+
+
+def contradicts_index(title: str, moves: list[float]) -> bool:
+    """A headline about the mainland indices that cannot be about a day with these moves."""
+    if not moves or min(moves) <= 0 <= max(moves):
+        return False
+    if "涨跌不一" in title and INDEX_CLAUSE.search(title):
+        return True
+    for clause in INDEX_CLAUSE.findall(title):
+        up, down = bool(INDEX_UP.search(clause)), bool(INDEX_DOWN.search(clause))
+        if up != down and up != (moves[0] > 0):
+            return True
+    return False
+
+
 def select_titles(
     articles: list[dict], country: str, date: str, change: float = 0.0,
     names: list[str] | None = None, code: str = "", limit: int = TITLES_PER_STOCK,
@@ -256,7 +315,7 @@ def select_titles(
     for order, article in enumerate(articles):
         title, source = article["title"], article["source"]
         plain = unicodedata.normalize("NFKC", title)
-        if article["published"].strftime("%Y-%m-%d") != date or article["published"] > _now():
+        if not _this_session(article, country, date):
             continue
         if NOISE.search(plain) or BLOCKED_SOURCES.search(source):
             continue
@@ -312,16 +371,17 @@ def _add_summary(article: dict, country: str, change: float = 0.0) -> None:
 
 
 def _is_close(article: dict, date: str) -> bool:
-    published, title = article["published"], article["title"]
+    title = article["title"]
     return (
-        published.strftime("%Y-%m-%d") == date and published <= _now() and bool(CLOSED.search(title))
+        _this_session(article, "홍콩", date) and bool(CLOSED.search(title))
         and bool(HONG_KONG.search(title)) and "美股" not in title
         and "半日" not in title and "午" not in title and not DISCLAIMER.search(article["summary"])
     )
 
 
 def fetch_mover_news(
-    markets: dict, country_markets: dict[str, list[str]], report_date: str = ""
+    markets: dict, country_markets: dict[str, list[str]], report_date: str = "",
+    china_moves: list[float] | None = None,
 ) -> dict[str, dict]:
     """{country: {"movers": [{name, change, articles}], "market": [articles]}}"""
     date = report_date or _now().strftime("%Y-%m-%d")
@@ -361,6 +421,15 @@ def fetch_mover_news(
     market = {}
     for country in movers:  # one paper covers both markets, so sort by what the title is about
         about = [a for a in pooled if bool(HONG_KONG.search(a["title"])) == (country == "홍콩")]
+        if country == "중국":
+            opens = datetime.combine(datetime.strptime(date, "%Y-%m-%d"), SESSION[country][0], KST)
+            earlier = [a["title"] for a in about if a["published"] < opens]
+            about = confirmed_today([
+                a for a in about
+                if _this_session(a, country, date)
+                and not contradicts_index(a["title"], china_moves or [])
+                and not about_another_day(a["title"], date, earlier)
+            ])
         market[country] = (
             select_titles(about, country, date, limit=TITLES_PER_MARKET) if country in MARKET_QUERIES else []
         )
@@ -395,5 +464,5 @@ def prompt_lines(news: dict | None, country: str, display=lambda name: name) -> 
                 lines += [f"  요약: {a['summary']}" for a in mover["articles"] if a.get("summary")]
         silent = [label[id(m)] for m in movers if not m.get("articles")]
         if silent:
-            lines.append("- 이유 기사를 찾지 못한 종목(다른 재료에 이유가 있으면 그것만 쓰세요): " + ", ".join(silent))
+            lines.append("- 움직임만 쓸 종목(다른 재료에 이유가 있으면 그것만 쓰세요): " + ", ".join(silent))
     return lines

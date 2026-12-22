@@ -12,6 +12,7 @@ import json
 import os
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -21,9 +22,15 @@ import requests
 KST = ZoneInfo("Asia/Seoul")
 DEFAULT_DIR = "/srv/market_digest/outbox"
 PRICE_URL = "https://polling.finance.naver.com/api/realtime/domestic/stock/"
+CHART_URL = "https://api.stock.naver.com/chart/domestic/item/{}/minute"
 SEGMENT = {"overnight": "개장 전", "intraday": "장중", "after_close": "마감 후"}
 KIND = {"opinion": "의견", "report": "증권사 의견", "recap": "마감 정리"}
 BOILERPLATE = re.compile(r"\*?\s*(?:본 리서치|본 자료|본 조사|당사는|무단|저작권|Compliance|Disclaimer).*$", re.S | re.I)
+# Does the text itself say a price moved? If not, linking it to one is our guess.
+PRICE_MOVE = re.compile(
+    r"주가|특징주|상한가|하한가|신고가|신저가"
+    r"|(?:[가-힣A-Z]주|증시|지수|코스피|코스닥|종목)(?:가|는|은|이|도)?\s[^.•]{0,20}(?:강세(?!론)|약세|급등|급락|상승|하락|반등)(?!의| ?(?:전망|가능|기대))"
+)
 NOT_REVIEW = re.compile(r"주목\s?할\s?이벤트|일정|캘린더")
 
 
@@ -93,10 +100,31 @@ def load(market: str, report_date: str | None = None, wait_until: str | None = N
     return doc
 
 
+def _official_close(code: str, date: str, end: str) -> float | None:
+    """Last regular-session price. The quote itself keeps moving in after-hours trading,
+    which starts ten minutes after the close."""
+    until = datetime.strptime(date + end, "%Y%m%d%H%M") + timedelta(minutes=9)
+    try:
+        response = requests.get(
+            CHART_URL.format(code), headers={"User-Agent": "Mozilla/5.0"}, timeout=10,
+            params={"startDateTime": f"{date}0900", "endDateTime": f"{until:%Y%m%d%H%M}"},
+        )
+        response.raise_for_status()
+        prices = [
+            (str(row["localDateTime"]), float(row["currentPrice"]))
+            for row in response.json()
+            if f"{date}0900" <= str(row["localDateTime"])[:12] <= f"{until:%Y%m%d%H%M}"
+        ]
+    except (requests.RequestException, ValueError, KeyError, TypeError):
+        return None
+    return max(prices)[1] if prices else None
+
+
 def fetch_changes(codes: list[str], date: str) -> dict[str, str]:
-    """{code: '+1.23%'} for the given day only, so an old quote never explains today."""
+    """{code: '+1.23%'} at the regular close of the given day only. A stock whose close
+    cannot be read is left out: no number is better than an after-hours one."""
     codes = sorted({c for c in codes if re.fullmatch(r"[0-9A-Z]{6}", c)})
-    changes: dict[str, str] = {}
+    previous: dict[str, tuple[float, str]] = {}
     for start in range(0, len(codes), 30):
         try:
             response = requests.get(
@@ -111,12 +139,26 @@ def fetch_changes(codes: list[str], date: str) -> dict[str, str]:
         for row in rows:
             traded = str(row.get("localTradedAt", ""))[:10].replace("-", "")
             try:
-                ratio = float(str(row.get("fluctuationsRatio", "")).replace(",", ""))
+                now, moved = (
+                    float(str(row.get(key, "")).replace(",", ""))
+                    for key in ("closePrice", "compareToPreviousClosePrice")
+                )
             except ValueError:
                 continue
-            if traded == date:
-                changes[str(row.get("itemCode"))] = f"{ratio:+.2f}%"
-    return changes
+            end = str((row.get("stockExchangeType") or {}).get("endTime") or "")
+            if traded == date and now - moved > 0:
+                previous[str(row.get("itemCode"))] = (
+                    now - moved, end if re.fullmatch(r"\d{4}", end) else "1530"
+                )
+    with ThreadPoolExecutor(6) as pool:
+        closes = dict(zip(previous, pool.map(lambda c: _official_close(c, date, previous[c][1]), previous)))
+    missing = [code for code, close in closes.items() if close is None]
+    if missing:
+        print(f"[digest] 종가를 못 읽어 등락률 생략: {', '.join(missing)}")
+    return {
+        code: f"{(close / previous[code][0] - 1) * 100 + 0.0:+.2f}%"
+        for code, close in closes.items() if close is not None
+    }
 
 
 def recap_part(text: str, country: str) -> str:
@@ -143,6 +185,8 @@ def _grades() -> set[str]:
 def _line(item: dict, changes: dict[str, str], text: str) -> str:
     kind = item.get("kind", "event")
     cause = "원인 후보" if item.get("usable_as_cause") else "원인 아님"
+    if cause == "원인 후보" and item.get("grade") != "A" and not PRICE_MOVE.search(text):
+        cause = "주가 언급 없는 소식"
     label = f"{item.get('grade', 'B')}·{SEGMENT.get(item.get('segment'), '')}·" + (
         KIND[kind] if kind in KIND else cause
     )

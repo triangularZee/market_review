@@ -52,6 +52,57 @@ class MoverNewsTest(unittest.TestCase):
         ]
         self.assertEqual(self.pick(titles, 7.84, ["三菱重工業", "三菱重工"]), [titles[0]["title"]])
 
+    def test_china_keeps_only_articles_from_this_session(self):
+        def at(title, hour, minute=0):
+            found = article(title, "财联社")
+            return {**found, "published": found["published"].replace(hour=hour, minute=minute)}
+
+        titles = [
+            at("【每日收评】机器人产业链持续活跃，网络安全概念股集体反弹", 1, 59),  # yesterday's, stamped after midnight
+            at("A股收评：半导体板块领跌", 14),                                   # a closing report before the close
+            at("A股收评：食品饮料板块涨幅居前", 16, 21),
+            at("华为算力概念股异动拉升", 14, 30),
+        ]
+        chosen = amn.select_titles(titles, "중국", DAY)
+        self.assertEqual({a["title"] for a in chosen}, {titles[2]["title"], titles[3]["title"]})
+
+    def test_china_headline_about_another_days_index_is_dropped(self):
+        down = [-0.59, -1.70, -0.78]
+        for title in ("沪指缩量涨0.28%收复10日线，化肥板块活跃", "三大指数缩量震荡涨跌不一，机器人活跃",
+                      "A股三大指数全线收涨 网络安全掀涨停潮"):
+            self.assertTrue(amn.contradicts_index(title, down), title)
+        for title in ("A股收评：三大指数集体下跌，食品饮料板块涨幅居前，36股涨停", "双创指数均跌超3% 算力硬件股集体大跌",
+                      "网络安全概念全线爆发", "消费股大涨"):
+            self.assertFalse(amn.contradicts_index(title, down), title)
+        self.assertFalse(amn.contradicts_index("沪指涨0.28%", [0.2, -0.4]))
+        self.assertFalse(amn.contradicts_index("沪指涨0.28%", []))
+        self.assertTrue(amn.contradicts_index("三大指数集体下跌", [0.2, 0.4]))
+
+    def test_china_story_reposted_from_the_day_before_is_dropped(self):
+        earlier = ["网络安全板块掀涨停潮，背后原因有哪些？", "A股收评：三大指数集体收涨，化肥板块领涨"]
+        self.assertTrue(amn.about_another_day("网络安全板块掀涨停潮，背后原因有哪些？", "2026-12-22", earlier))
+        self.assertTrue(amn.about_another_day("12月21日A股收评：半导体领涨", "2026-12-22", []))
+        self.assertFalse(amn.about_another_day("12月22日A股收评：半导体领跌", "2026-12-22", earlier))
+        self.assertFalse(amn.about_another_day(
+            "A股收评：三大指数集体下跌，食品饮料板块涨幅居前，36股涨停", "2026-12-22", earlier))
+
+    def test_china_sector_story_needs_a_dated_headline_to_confirm_it(self):
+        titles = [article(t) for t in (
+            "收评：双创指数均跌超3% 算力硬件股集体大跌", "A股收评：三大指数集体下跌，食品饮料板块涨幅居前",
+            "网络安全板块掀涨停潮，背后原因有哪些？", "食品饮料板块逆势走强，多股涨停")]
+        kept = [a["title"] for a in amn.confirmed_today(titles)]
+        self.assertEqual(kept, [titles[0]["title"], titles[1]["title"], titles[3]["title"]])
+        self.assertEqual(amn.confirmed_today([titles[2]]), [])
+
+    def test_market_headlines_for_china_go_through_every_check(self):
+        now = [article(t, "财联社", 17) for t in (
+            "A股收评：三大指数集体下跌，食品饮料板块涨幅居前", "网络安全板块掀涨停潮，背后原因有哪些？",
+            "科创50三连阳收复20日线，半导体产业链分化", "【每日收评】三大指数缩量震荡涨跌不一，机器人产业链活跃")]
+        with patch.object(amn, "_search", return_value=now), patch.object(amn, "_search_summaries", return_value=[]), \
+                patch.object(amn, "_local_names"):
+            news = amn.fetch_mover_news({"상해": pd.DataFrame()}, {"중국": ["상해"]}, DAY, [-0.6, -1.7, -0.8])
+        self.assertEqual({a["title"] for a in news["중국"]["market"]}, {now[0]["title"]})
+
     def test_machine_alerts_and_forums_are_ignored(self):
         titles = [
             article("快手－Ｗ(01024)股價顯著上升11.069%，現價港幣$23.68", "AAstocks"),

@@ -408,6 +408,15 @@ def _collect_news(report_date: str | None = None) -> dict:
     }
 
 
+def _china_moves(indicators: pd.DataFrame) -> list[float]:
+    """Today's change of the mainland indices, to spot headlines about another day."""
+    if not isinstance(indicators, pd.DataFrame) or not {"종목명", "등락률(%)"} <= set(indicators.columns):
+        return []
+    rows = indicators[indicators["종목명"].astype(str).str.strip().isin(["상해종합", "심천종합", "CSI300"])]
+    moves = [_to_numeric(value) for value in rows["등락률(%)"]]
+    return [float(value) for value in moves if pd.notna(value)]
+
+
 def collect(
     include_news: bool = True,
     global_indicators: pd.DataFrame | None = None,
@@ -430,7 +439,8 @@ def collect(
             data["news_error"] = str(exc)
         try:
             data["movers"] = fetch_mover_news(
-                markets, COUNTRY_MARKETS, _normalize_report_date(report_date)
+                markets, COUNTRY_MARKETS, _normalize_report_date(report_date),
+                _china_moves(data["global_indicators"]),
             )
         except Exception as exc:  # a bonus as well: the review still goes out without it
             print(f"[other] mover news unavailable: {exc}")
