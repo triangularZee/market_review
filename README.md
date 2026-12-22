@@ -49,6 +49,10 @@ whose terms limit it to personal, non-commercial use. To turn that feed off:
 LOCAL_NEWS_BING=0
 ```
 
+Before a run without `--report-date`, `modules/trading_day.py` checks that each market traded
+today. A closed market is left out (`[홍콩] 휴장`); when every market of a message is closed,
+nothing is sent.
+
 `--region other` sends two messages (China·Hong Kong, Japan·Taiwan). For the stocks that
 moved most, `modules/asia_mover_news.py` looks up same-day local headlines, so the review
 can say why; stocks without such a headline are reported without a reason. It uses the

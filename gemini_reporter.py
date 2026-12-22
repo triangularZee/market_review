@@ -37,7 +37,7 @@ THINKING_MODELS = ("gemini-3", "gemini-4", "gemini-helium")
 GEMINI_RETRY_STATUS_CODES = {429, 500, 502, 503, 504}
 
 REPORT_START_RE = re.compile(
-    r"(?m)^\s*\d{2}\.\d{2}\.\d{2}\s+(?:한국|미국|아시아|글로벌|중국·홍콩|일본·대만)\s+마감시황\s*$"
+    r"(?m)^\s*\d{2}\.\d{2}\.\d{2}\s+(?:한국|미국|아시아|글로벌|중국·홍콩|일본·대만|중국|홍콩|일본|대만)\s+마감시황\s*$"
 )
 SECTION_START_RE = re.compile(
     r"(?m)^\s*\[(?:한국|미국|아시아|중국|홍콩|일본|대만)\]\s*$"

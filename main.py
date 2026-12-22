@@ -13,6 +13,7 @@ from pathlib import Path
 
 from gemini_reporter import generate_report, lines_not_in_note_style
 from modules import korea, other, telegram_digest, us
+from modules.trading_day import closed_countries
 from naver_scraper import fetch_global_indicators
 
 
@@ -56,13 +57,19 @@ def collect_context(
 
 
 def collect_asia_contexts(
-    include_news: bool, report_date: str | None = None, digests: dict | None = None
+    include_news: bool,
+    report_date: str | None = None,
+    digests: dict | None = None,
+    closed: set[str] = frozenset(),
 ) -> list[tuple[tuple[str, ...], str]]:
-    """One collection, one prompt per message: 중국·홍콩, then 일본·대만."""
+    """One collection, one prompt per message: 중국·홍콩, then 일본·대만. Closed markets are left out."""
+    groups = [tuple(c for c in group if c not in closed) for group in other.REPORT_GROUPS]
+    if not any(groups):
+        return []
     print("[3/3] 그외 시장 데이터 수집")
     data = other.collect(include_news, fetch_global_indicators(), report_date)
     contexts = []
-    for countries in other.REPORT_GROUPS:
+    for countries in filter(None, groups):
         context = other.summarize_for_prompt(data, countries=countries)
         if "중국" in countries:
             context += telegram_digest.block((digests or {}).get("kr"), "중국")
@@ -91,14 +98,25 @@ def main() -> None:
     parser.add_argument("--save-dir", help="입력 컨텍스트와 결과를 이 폴더에 저장 (비교용)")
     args = parser.parse_args()
 
+    # Live data is always the latest session, so only a run about today can be checked.
+    closed = set()
+    if not args.report_date and args.region != "all":
+        wanted = {"korea": ["한국"], "us": ["미국"], "other": ["한국", *other.COUNTRY_MARKETS]}[args.region]
+        closed = closed_countries(wanted)
+        if closed >= set(wanted) - ({"한국"} if args.region == "other" else set()):
+            print(f"[{args.region}] 휴장이라 시황을 만들지 않음")
+            return
+
     digests = {}
     if not args.no_digest:
         for market in ("kr", "us"):
             if args.region in {"all", "us"} if market == "us" else args.region in {"all", "korea", "other"}:
-                digests[market] = telegram_digest.load(market, args.report_date, args.wait_digest)
+                digests[market] = telegram_digest.load(
+                    market, args.report_date, None if {"kr": "한국", "us": "미국"}[market] in closed else args.wait_digest
+                )
 
     if args.region == "other":
-        jobs = collect_asia_contexts(not args.no_news, args.report_date, digests)
+        jobs = collect_asia_contexts(not args.no_news, args.report_date, digests, closed)
     else:
         jobs = [(None, collect_context(
             region=args.region,
@@ -115,7 +133,7 @@ def main() -> None:
     failed = None
     for countries, context in jobs:
         try:
-            publish(args, countries, context, digests)
+            publish(args, countries, context, digests, closed)
         except Exception as exc:  # one message failing must not hold back the other
             if len(jobs) == 1:
                 raise
@@ -125,9 +143,17 @@ def main() -> None:
         raise SystemExit(1)
 
 
-def publish(args, countries: tuple[str, ...] | None, context: str, digests: dict) -> None:
+def closed_note(countries: tuple[str, ...] | None, closed: set[str]) -> str:
+    """'[홍콩] 휴장' for the other half of an Asia message."""
+    group = next((g for g in other.REPORT_GROUPS if countries and set(countries) <= set(g)), ())
+    return "".join(f"\n\n[{c}] 휴장" for c in group if c in closed)
+
+
+def publish(
+    args, countries: tuple[str, ...] | None, context: str, digests: dict, closed: set[str] = frozenset()
+) -> None:
     report = generate_report(context, args.region, args.report_date, countries)
-    report = telegram_digest.drop_copied_lines(report, list(digests.values()))
+    report = telegram_digest.drop_copied_lines(report, list(digests.values())) + closed_note(countries, closed)
     if args.save_dir:
         folder = Path(args.save_dir)
         folder.mkdir(parents=True, exist_ok=True)

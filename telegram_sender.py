@@ -67,4 +67,6 @@ def send_telegram(text: str, retries: int = 2) -> None:
                 if attempt < retries:
                     time.sleep(1.5 * (attempt + 1))
         if last_error is not None:
-            raise last_error
+            # The request URL holds the bot token, so keep it out of the message and the log.
+            status = getattr(last_error.response, "status_code", None)
+            raise RuntimeError(f"Telegram 전송 실패: {type(last_error).__name__} {status or ''}".strip()) from None

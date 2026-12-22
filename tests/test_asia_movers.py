@@ -193,7 +193,7 @@ class TwoMessagesTest(unittest.TestCase):
     def test_one_failed_message_does_not_stop_the_other(self):
         sent = []
 
-        def publish(args, countries, context, digests):
+        def publish(args, countries, context, digests, closed):
             if countries == ("중국", "홍콩"):
                 raise RuntimeError("503")
             sent.append(countries)
@@ -201,6 +201,7 @@ class TwoMessagesTest(unittest.TestCase):
         jobs = [(("중국", "홍콩"), "a"), (("일본", "대만"), "b")]
         with (
             patch("sys.argv", ["main.py", "--region", "other", "--no-digest"]),
+            patch.object(main, "closed_countries", return_value=set()),
             patch.object(main, "collect_asia_contexts", return_value=jobs),
             patch.object(main, "publish", side_effect=publish),
         ):
