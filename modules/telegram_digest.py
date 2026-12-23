@@ -96,7 +96,8 @@ def load(market: str, report_date: str | None = None, wait_until: str | None = N
         if doc or reason != "파일 없음" or deadline is None or datetime.now(KST) >= deadline:
             break
         time.sleep(5)
-    print(f"[digest] {market} {date}: " + (f"{doc['status']} {len(doc['items'])}건" if doc else f"사용 안 함 ({reason})"))
+    extra = "".join(f" · {n} {len(doc[k])}건" for k, n in (("china", "중국"), ("taiwan", "대만")) if doc and doc.get(k))
+    print(f"[digest] {market} {date}: " + (f"{doc['status']} {len(doc['items'])}건{extra}" if doc else f"사용 안 함 ({reason})"))
     return doc
 
 
@@ -184,10 +185,12 @@ def _grades() -> set[str]:
 
 def _line(item: dict, changes: dict[str, str], text: str) -> str:
     kind = item.get("kind", "event")
+    market_note = item.get("scope") == "market"  # says how that market itself moved
     cause = "원인 후보" if item.get("usable_as_cause") else "원인 아님"
-    if cause == "원인 후보" and item.get("grade") != "A" and not PRICE_MOVE.search(text):
+    if cause == "원인 후보" and item.get("grade") != "A" and not market_note and not PRICE_MOVE.search(text):
         cause = "주가 언급 없는 소식"
-    label = f"{item.get('grade', 'B')}·{SEGMENT.get(item.get('segment'), '')}·" + (
+    at = f" {str(item.get('first_seen', ''))[11:16]}" if market_note else ""
+    label = f"{item.get('grade', 'B')}·{SEGMENT.get(item.get('segment'), '')}{at}·" + (
         KIND[kind] if kind in KIND else cause
     )
     names = [
@@ -207,14 +210,21 @@ def block(doc: dict | None, country: str, changes: dict[str, str] | None = None)
         recap = item.get("kind") == "recap"
         if not text or item.get("grade") not in _grades():
             continue
+        if recap and country == "대만":
+            continue  # the closing note covers Korea and China only
         if recap and country != "미국":
             text = recap_part(text, country)
-        elif country == "중국":
-            continue  # only the closing note says anything reliable about China
+        elif country in {"중국", "대만"}:
+            continue  # the general list is about Korea; these two have their own below
         if recap:
             text = _one_topic_per_line(BOILERPLATE.sub("", text).strip())
         if text:
             lines.append(_line(item, changes or {}, text))
+    # Picked for that market alone (Chinese desks, Taiwan session notes); older files lack them.
+    for item in doc.get({"중국": "china", "대만": "taiwan"}.get(country, ""), []):
+        text = str(item.get("text_internal", "")).strip()
+        if text and item.get("grade") in _grades():
+            lines.append(_line(item, {}, text))
     return f"\n<telegram:{country}>\n" + "\n".join(lines) if lines else ""
 
 
@@ -235,7 +245,7 @@ def drop_copied_lines(report: str, docs: list[dict | None], run: int = 12) -> st
 
     seen = set()
     for doc in filter(None, docs):
-        for item in doc["items"]:
+        for item in [*doc["items"], *doc.get("china", []), *doc.get("taiwan", [])]:
             tokens = words(str(item.get("text_internal", "")))
             seen.update(tuple(tokens[i : i + run]) for i in range(len(tokens) - run + 1))
     if not seen:

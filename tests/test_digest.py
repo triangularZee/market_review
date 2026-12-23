@@ -147,6 +147,25 @@ class DigestTest(unittest.TestCase):
         self.assertIn("[B·장중·원인 후보] 수출 규제", text)
         self.assertIn("[A·장중·원인 후보] 유니테스트", text)
 
+    def test_china_and_taiwan_get_only_what_was_picked_for_them(self):
+        note = {"kind": "event", "scope": "market", "grade": "B", "segment": "intraday", "usable_as_cause": True,
+                "first_seen": "2026-12-21T13:30+09:00", "tickers": []}
+        doc = digest(china=[{**note, "text_internal": "중국 플러스 전환, 반도체 견인"},
+                            {**note, "scope": "news", "text_internal": "중국 상무부, 대응 조치 경고"}],
+                     taiwan=[{**note, "text_internal": "대만가권 4%대로 확대, 안정기금 기대"}])
+        china, taiwan, korea = (td.block(doc, c) for c in ("중국", "대만", "한국"))
+        self.assertIn("- [B·장중 13:30·원인 후보] 중국 플러스 전환", china)
+        self.assertIn("[B·장중·주가 언급 없는 소식] 중국 상무부", china)
+        self.assertIn("야오밍", china)
+        self.assertEqual(taiwan, "\n<telegram:대만>\n- [B·장중 13:30·원인 후보] 대만가권 4%대로 확대, 안정기금 기대")
+        self.assertNotIn("상무부", korea)
+        self.assertEqual(td.block(digest(), "대만"), "")
+
+    def test_copied_china_note_is_removed_too(self):
+        source = "중국 증시 반도체 컴퓨팅 관련주 급락 미국 칩규제 우려와 연말 자금 이탈 악재 속에 외국인 순매도 지속"
+        doc = digest(china=[item(text_internal=source)])
+        self.assertEqual(td.drop_copied_lines(f"가\n• {source}", [doc]), "가")
+
     def test_grade_filter_for_wider_audiences(self):
         with patch.dict(os.environ, {"DIGEST_GRADES": "A"}):
             self.assertNotIn("현대차", td.block(digest(), "한국"))

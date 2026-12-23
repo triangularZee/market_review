@@ -52,6 +52,7 @@ def collect_context(
                 other.collect(include_news, global_indicators, report_date)
             )
             + telegram_digest.block(digests.get("kr"), "중국")
+            + telegram_digest.block(digests.get("kr"), "대만")
         )
 
     return "\n\n".join(sections)
@@ -72,8 +73,9 @@ def collect_asia_contexts(
     contexts = []
     for countries in filter(None, groups):
         context = other.summarize_for_prompt(data, countries=countries)
-        if "중국" in countries:
-            context += telegram_digest.block((digests or {}).get("kr"), "중국")
+        for country in ("중국", "대만"):
+            if country in countries:
+                context += telegram_digest.block((digests or {}).get("kr"), country)
         contexts.append((countries, context))
     return contexts
 

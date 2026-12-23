@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+import re
+from datetime import datetime, time, timedelta
+from email.utils import parsedate_to_datetime
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -107,6 +109,29 @@ def _market_direction(indicators: pd.DataFrame) -> int:
     return changes[0] if changes and len(set(changes)) == 1 else 0
 
 
+SESSION_REPORT = re.compile(
+    r"\bwall st(?:reet)?\b|\bs&p(?: 500)?\b|\bnasdaq\b|\bdow\b|\b(?:us|u\.s\.) stocks\b", re.I
+)
+
+
+def this_session(articles: list[dict], report_date: str) -> list[dict]:
+    """Date articles by New York time. Feeds use GMT, where the evening's closing reports already
+    carry the next day; and what is said about the indices before the open is about the day before."""
+    kept = []
+    for article in articles:
+        try:
+            published = parsedate_to_datetime(article.get("date", "")).astimezone(ZoneInfo("America/New_York"))
+        except (TypeError, ValueError):
+            kept.append(article)
+            continue
+        if published.date().isoformat() != report_date:
+            continue
+        if published.time() < time(9, 30) and SESSION_REPORT.search(str(article.get("title", ""))):
+            continue
+        kept.append({**article, "published_date": report_date})
+    return kept
+
+
 def _collect_news(report_date: str, direction: int = 0) -> dict:
     from news_scraper import fetch_all_topic_news, generate_news_context, select_market_news
 
@@ -120,7 +145,7 @@ def _collect_news(report_date: str, direction: int = 0) -> dict:
     seen = set()
     for topic, articles in topics.items():
         chosen = select_market_news(
-            articles,
+            this_session(articles, report_date),
             US_NEWS_TERMS,
             US_PREFERRED_SOURCES,
             report_date,

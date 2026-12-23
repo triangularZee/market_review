@@ -504,5 +504,25 @@ Let's structure the output exactly as requested.
         )
 
 
+
+class UsSessionTest(unittest.TestCase):
+    def test_evening_and_preopen_market_reports_belong_to_the_day_before(self):
+        from modules.us import this_session
+
+        def art(title, date):
+            return {"title": title, "date": date, "published_date": "2026-12-22"}
+
+        articles = [
+            art("Wall St closes higher for fourth straight day", "Tue, 22 Dec 2026 00:04:00 GMT"),  # evening of the 21st
+            art("Wall Street wins a fourth day", "Tue, 22 Dec 2026 11:09:00 GMT"),                  # before the open
+            art("Gilead shares gain as FDA approves therapy", "Tue, 22 Dec 2026 13:12:00 GMT"),     # company news
+            art("S&P 500, Nasdaq end lower on chip curbs", "Tue, 22 Dec 2026 21:27:00 GMT"),
+            art("Stocks tumble after late vote", "Wed, 23 Dec 2026 00:30:00 GMT"),                  # still the 22nd there
+            {"title": "No date", "published_date": "2026-12-22"},
+        ]
+        kept = [a["title"][:12] for a in this_session(articles, "2026-12-22")]
+        self.assertEqual(kept, ["Gilead share", "S&P 500, Nas", "Stocks tumbl", "No date"])
+
+
 if __name__ == "__main__":
     unittest.main()
