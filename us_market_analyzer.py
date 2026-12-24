@@ -8,7 +8,7 @@
 
 API:
   주식: api.stock.naver.com/stock/exchange/{NYSE|NASDAQ}/priceTop (fetch_market_top_stocks 참고)
-  ETF:  /api/foreign/market/etf/usa?orderType=priceTop (2026-12-03부터 404, 대체 경로 미확인)
+  ETF:  /api/foreign/market/etf/usa?orderType=priceTop (2026-12-03부터 404. 순위는 api.stock.naver.com/etf/priceTop, 시황은 modules/etf_flow.py)
 """
 
 import requests

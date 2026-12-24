@@ -16,7 +16,7 @@ NO_REASON = re.compile(
     r"(?:(?:찾지 못한|확인되지 않은|확인 안 된|없는)(?:\s*(?:채|가운데|상태에서|상태로))?|없이|부재(?:로|\s*속에?)?|미확인(?:\s*속에?)?)\s*"
 )
 INTERNAL = re.compile(
-    r"이유\s*기사|이유\s*미확인|움직임만 쓸 종목|원인 후보|원인 아님|주가 언급 없는 소식|\[마감 정리\]|raw data|원자료|컨텍스트|수집 데이터|</?(?:news|telegram|market|top_value)", re.I
+    r"이유\s*기사|이유\s*미확인|움직임만 쓸 종목|원인 후보|원인 아님|주가 언급 없는 소식|\[마감 정리\]|raw data|원자료|컨텍스트|수집 데이터|</?(?:news|telegram|market|top_value|etf_flow)", re.I
 )
 # How a sector may be named in the material (Korean, Chinese, Japanese, English).
 SECTORS = {

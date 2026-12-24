@@ -16,6 +16,7 @@ from modules.korea import _korea_market_date
 from modules.korea import collect as collect_korea
 from modules.us import _us_market_date
 from modules.us import collect as collect_us
+from modules.us import summarize_for_prompt as summarize_us
 from modules.asia_local_news import headline_direction as local_direction
 from modules.asia_local_news import parse_feed, select_local_news
 from modules.other import _is_close_report, _news_matches_market, _rank_country_news
@@ -148,19 +149,19 @@ class CoreHelpersTest(unittest.TestCase):
         self.assertEqual(data["exchange"].iloc[0]["통화"], "USD")
         self.assertIn("404", data["sector_top10_error"])
 
-    def test_us_keeps_stocks_when_etf_endpoint_fails(self):
+    def test_us_keeps_stocks_when_etf_sources_fail(self):
         import pandas as pd
 
         stocks = pd.DataFrame([{"종목명": "Example"}])
         with (
             patch("modules.us.fetch_market_top_stocks", return_value=stocks),
-            patch("modules.us.fetch_us_etf_top", side_effect=requests.HTTPError("404")),
+            patch("modules.etf_flow.requests.get", side_effect=requests.HTTPError("404")),
         ):
             data = collect_us(False, pd.DataFrame(), "2026-10-20")
 
         self.assertEqual(data["stock_all"].iloc[0]["종목명"], "Example")
-        self.assertTrue(data["etf"].empty)
-        self.assertIn("404", data["etf_error"])
+        self.assertEqual(data["etf_flow"], "")
+        self.assertNotIn("<etf_flow", summarize_us(data))
 
     def test_split_telegram_keeps_chunks_under_limit(self):
         chunks = split_telegram("a" * 5000 + "\n" + "b" * 10)

@@ -5,7 +5,7 @@ Compact Telegram-ready market review.
 ## Modules
 
 1. `modules/korea.py` - Korea market, KRX public data, Naver data, news
-2. `modules/us.py` - US stocks and ETFs
+2. `modules/us.py` - US stocks; `modules/etf_flow.py` - US ETF gains, losses and turnover against the 20-day average
 3. `modules/other.py` - China, Hong Kong, Japan, Taiwan
 
 Kiwoom is intentionally excluded.

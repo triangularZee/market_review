@@ -10,9 +10,9 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from global_market_analyzer import fetch_market_top_stocks
+from modules import etf_flow
 from modules.formatting import format_index_item, format_prompt_dataframe
 from naver_scraper import fetch_global_indicators
-from us_market_analyzer import fetch_us_etf_top
 
 
 US_NEWS_TOPICS = {
@@ -177,14 +177,13 @@ def collect(
         "stock_all": pd.DataFrame(),
         "stock_nyse": pd.DataFrame(),
         "stock_nasdaq": pd.DataFrame(),
-        "etf": pd.DataFrame(),
+        "etf_flow": "",
         "news": {},
     }
     collectors = [
         ("stock_all", lambda: fetch_market_top_stocks("USA", "ALL", "priceTop", 100)),
         ("stock_nyse", lambda: fetch_market_top_stocks("USA", "NYS", "priceTop", 100)),
         ("stock_nasdaq", lambda: fetch_market_top_stocks("USA", "NSQ", "priceTop", 100)),
-        ("etf", lambda: fetch_us_etf_top("priceTop", 100)),
     ]
     for key, collector in collectors:
         try:
@@ -193,6 +192,7 @@ def collect(
             data[f"{key}_error"] = str(exc)
             print(f"[us] {key} unavailable: {exc}")
     data["market_date"] = _us_market_date(report_date)
+    data["etf_flow"] = etf_flow.build(data["market_date"])
     if include_news:
         try:
             data["news"] = _collect_news(
@@ -211,7 +211,6 @@ def summarize_for_prompt(data: dict, max_rows: int = 18) -> str:
         "stock_all": ["종목명", "심볼", "등락률", "거래대금", "업종"],
         "stock_nyse": ["종목명", "심볼", "등락률", "거래대금", "업종"],
         "stock_nasdaq": ["종목명", "심볼", "등락률", "거래대금", "업종"],
-        "etf": ["종목명", "심볼", "등락률", "거래대금", "1개월수익률", "3개월수익률", "주요보유"],
     }
     indicators = data.get("global_indicators")
     if isinstance(indicators, pd.DataFrame) and not indicators.empty:
@@ -223,7 +222,7 @@ def summarize_for_prompt(data: dict, max_rows: int = 18) -> str:
         if index_line:
             lines.append(f"\n<country_indices:미국>\n{index_line}")
 
-    for key in ["stock_all", "stock_nyse", "stock_nasdaq", "etf"]:
+    for key in ["stock_all", "stock_nyse", "stock_nasdaq"]:
         value = data.get(key)
         if isinstance(value, pd.DataFrame) and not value.empty:
             cols = [col for col in column_map[key] if col in value.columns]
@@ -233,7 +232,6 @@ def summarize_for_prompt(data: dict, max_rows: int = 18) -> str:
                 "stock_all": "market:미국 전체",
                 "stock_nyse": "market:NYSE",
                 "stock_nasdaq": "market:NASDAQ",
-                "etf": "etf:US",
             }.get(key, key)
             lines.append(f"\n<{label}>\n{compact.head(max_rows).to_string(index=False)}")
 
@@ -248,6 +246,8 @@ def summarize_for_prompt(data: dict, max_rows: int = 18) -> str:
     ]
     if top_value_lines:
         lines.append("\n<top_value_stocks:US>\n" + "\n".join(top_value_lines))
+    if data.get("etf_flow"):
+        lines.append(f"\n{etf_flow.TAG}\n{data['etf_flow']}")
 
     news = data.get("news") or {}
     emitted = False

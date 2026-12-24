@@ -13,7 +13,7 @@ from pathlib import Path
 
 from check_sent import record
 from gemini_reporter import generate_report, lines_not_in_note_style
-from modules import korea, other, report_guard, telegram_digest, us
+from modules import etf_flow, korea, other, report_guard, telegram_digest, us
 from modules.trading_day import closed_countries
 from naver_scraper import fetch_global_indicators
 
@@ -164,6 +164,7 @@ def publish(
 ) -> None:
     report = generate_report(context, args.region, args.report_date, countries)
     report = report_guard.check(telegram_digest.drop_copied_lines(report, list(digests.values())), context)
+    report = etf_flow.insert(report, context)
     report += closed_note(countries, closed)
     if args.save_dir:
         folder = Path(args.save_dir)
