@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from modules.formatting import format_prompt_dataframe
+from modules.won_rate import use_seoul_close
 from naver_scraper import (
     fetch_exchange_rates,
     fetch_global_indicators,
@@ -309,6 +310,14 @@ def collect(
             data["investor_error"] = str(exc)
         finally:
             _apply_naver_investor_fallback(data)
+
+    # The dollar rate comes from the 15:30 close only; the bank table repeats the posted rate.
+    data["global_indicators"] = use_seoul_close(
+        data["global_indicators"], _korea_market_date(report_date, data["investor"])
+    )
+    exchange = data["exchange"]
+    if isinstance(exchange, pd.DataFrame) and "통화" in exchange.columns:
+        data["exchange"] = exchange[~exchange["통화"].astype(str).str.contains("미국")]
 
     if include_news:
         try:

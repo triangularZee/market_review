@@ -203,6 +203,17 @@ class DigestTest(unittest.TestCase):
         for country in ("중국", "대만", "미국"):
             self.assertNotIn("[공시", td.block(doc, country, changes))
 
+    def test_closing_note_uses_the_official_close(self):
+        note = item(kind="recap", grade="B", segment="after_close", usable_as_cause=False, tickers=[],
+                    text_internal="# 국내 마감 · 게임 강세 - 시프트업(+5.78%), 펄어비스(+2.65%), TIGER 게임TOP10(+2.66%) # 중국 마감 · 펄어비스(+2.65%)",
+                    priced={"시프트업": "462870", "펄어비스": "263750"})
+        doc = digest(items=[note])
+        with patch.object(td, "fetch_changes", return_value={"263750": "+3.00%"}) as prices:
+            text = td.korea_block(doc)
+        self.assertEqual(set(prices.call_args.args[0]), {"462870", "263750"})
+        self.assertIn("시프트업, 펄어비스(+3.00%), TIGER 게임TOP10(+2.66%)", text)
+        self.assertIn("시프트업(+5.78%), 펄어비스(+2.65%)", td.block(doc, "한국", {}))
+
     def test_filings_are_priced_and_broken_ones_are_ignored(self):
         doc = digest(filings=[dict(code="000003", name="다", filed_at="2026-12-21T10:00+09:00",
                                    segment="intraday", big=False, text="자사주 소각 결정 — 8,150억원 규모")])

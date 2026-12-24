@@ -178,6 +178,17 @@ def recap_part(text: str, country: str) -> str:
     return " ".join(p for p in parts if p not in china and not NOT_REVIEW.match(p))
 
 
+def _official_numbers(text: str, item: dict, changes: dict[str, str]) -> str:
+    """The note goes out before the closing auction settles, so its changes for Korean stocks
+    are replaced by the 15:30 close; one that cannot be read is left out."""
+    for name, code in (item.get("priced") or {}).items():
+        text = re.sub(
+            rf"(?<![가-힣A-Za-z0-9]){re.escape(name)}\([+-]?\d+(?:\.\d+)?%\)",
+            lambda _, n=name, c=changes.get(code): f"{n}({c})" if c else n, text,
+        )
+    return text
+
+
 def _one_topic_per_line(text: str) -> str:
     """The note arrives on one line; split it so a reason stays next to its own stocks."""
     return re.sub(r"\s+(?:▶️?\s*|(?=·\s))", "\n  ", text)
@@ -241,6 +252,8 @@ def block(doc: dict | None, country: str, changes: dict[str, str] | None = None)
             continue  # the closing note covers Korea and China only
         if recap and country != "미국":
             text = recap_part(text, country)
+            if country == "한국" and changes:
+                text = _official_numbers(text, item, changes)
         elif country in {"중국", "대만"}:
             continue  # the general list is about Korea; these two have their own below
         if recap:
@@ -262,6 +275,7 @@ def korea_block(doc: dict | None) -> str:
     if not doc:
         return ""
     codes = [t.get("code", "") for item in doc["items"] for t in item.get("tickers", [])]
+    codes += [c for item in doc["items"] for c in (item.get("priced") or {}).values()]
     codes += [str(f.get("code", "")) for f in doc.get("filings") or [] if isinstance(f, dict)]
     return block(doc, "한국", fetch_changes(codes, doc["trade_date"]))
 

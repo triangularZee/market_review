@@ -42,6 +42,23 @@ class ReportGuardTest(unittest.TestCase):
         text = "26.12.22 한국 마감시황\n• 방산주는 현대로템(+2.14%) 등 상승"
         self.assertEqual(rg.check(text, "[한국]\n- 자동차·방산은 '강세'"), text)
 
+    def test_a_stock_is_not_given_a_previous_day(self):
+        self.assertEqual(
+            rg.plain_direction("• 레이져테크(-3.44%)는 니케이 225 하락 흐름 속 반락 마감, 디스코(-2.59%)도 약세"),
+            "• 레이져테크(-3.44%)는 니케이 225 하락 흐름 속 하락 마감, 디스코(-2.59%)도 약세",
+        )
+        self.assertEqual(rg.plain_direction("• 넷이즈(+5.14%) 속등"), "• 넷이즈(+5.14%) 상승")
+        for text in ("- 항셍지수(+1.63%) 반등 마감", "• 니케이 225(-1.34%) 속락", "• 넷이즈(+5.14%) 동반 상승하며 지수 반등 주도",
+                     "• 코스피 5,223.44(+0.97%) 반등", "• 삼성전자(+1.06%), 외국인 매수에 증시 반등"):
+            self.assertEqual(rg.plain_direction(text), text)
+
+    def test_star_50_is_shanghai_and_chinext_is_shenzhen(self):
+        text = "[중국]\n• 상해 시장은 과창50 약세\n• 심천 시장은 창업판과 과창50 지수가 2% 넘게 하락"
+        fixed = rg.name_the_exchange(text)
+        self.assertIn("• 상해 시장은 과창50 약세", fixed)
+        self.assertIn("• 심천 시장은 창업판과 상해 과창50 지수가", fixed)
+        self.assertEqual(rg.name_the_exchange(fixed), fixed)
+
     def test_prompt_no_longer_suggests_an_invented_view(self):
         prompt = build_prompt("[한국]\n<telegram:한국>\n- x", "korea")
         self.assertNotIn('"~를 배경으로 보는 해석"처럼', prompt)

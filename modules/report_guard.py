@@ -28,6 +28,9 @@ SECTORS = {
     "보안": r"보안|資安|资安|網絡安全|网络安全|サイバー|セキュリティ|cyber|security",
     "게임": r"게임|遊戲|游戏|手游|ゲーム|gam(?:e|ing)",
 }
+# A stock's previous day is not in the material, so "반락/속락" would be a guess.
+TURN = re.compile(r"([^\s,·(]+)(\([+-]?\d+(?:\.\d+)?%\)[^().,]{0,25}?)(반락|속락|반등|속등)")
+INDEX = re.compile(r"지수|코스피|코스닥|니케이|항셍|TAIEX|CSI|종합|나스닥|NASDAQ|S&P|다우|225|300|500", re.I)
 HEADING = re.compile(r"(?m)^\[(한국|미국|중국|홍콩|일본|대만)\]\s*$")
 
 
@@ -89,9 +92,37 @@ def drop_unreported_sectors(report: str, context: str) -> str:
     return "\n".join(lines)
 
 
+def plain_direction(report: str) -> str:
+    """'레이져테크(-3.44%) 반락' -> '하락'. Indices keep the word: their history is reported."""
+
+    def plain(match):
+        if INDEX.search(match[1]) or re.fullmatch(r"[\d.]+", match[1]) or re.search(r"(?:지수|증시|시장)[은는이가의]?\s*$", match[2]):
+            return match[0]
+        return match[1] + match[2] + ("하락" if match[3] in {"반락", "속락"} else "상승")
+
+    return TURN.sub(plain, report)
+
+
+def name_the_exchange(report: str) -> str:
+    """The STAR 50 is a Shanghai index and ChiNext a Shenzhen one; say so when a line about
+    one exchange cites the other's."""
+    country, lines = "", []
+    for line in report.splitlines():
+        heading = HEADING.match(line)
+        if heading:
+            country = heading.group(1)
+        if country == "중국" and re.match(r"\s*[•\-]\s*심천", line):
+            line = re.sub(r"(?<!상해 )과창(?:50|판)", lambda m: "상해 " + m[0], line)
+        elif country == "중국" and re.match(r"\s*[•\-]\s*상해", line):
+            line = re.sub(r"(?<!심천 )창업판", "심천 창업판", line)
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def check(report: str, context: str) -> str:
     """Never let the check itself stop a review."""
     try:
+        report = name_the_exchange(plain_direction(report))
         return drop_unreported_sectors(drop_internal_wording(report), context)
     except Exception as exc:  # noqa: BLE001
         print(f"[점검] 건너뜀: {type(exc).__name__}: {exc}")
