@@ -31,6 +31,11 @@ SECTORS = {
 # A stock's previous day is not in the material, so "반락/속락" would be a guess.
 TURN = re.compile(r"([^\s,·(]+)(\([+-]?\d+(?:\.\d+)?%\)[^().,]{0,25}?)(반락|속락|반등|속등)")
 INDEX = re.compile(r"지수|코스피|코스닥|니케이|항셍|TAIEX|CSI|종합|나스닥|NASDAQ|S&P|다우|225|300|500", re.I)
+# "SK하이닉스(+0.08%)는 펀드 출자 공시 영향으로 강보합": a move under 1% is not explained.
+SMALL_MOVE = re.compile(
+    r"([^\s,·(]+)(\([+-]?0(?:\.\d+)?%\)(?:은|는|이|가|도)\s)"
+    r"(?:(?!\([+-]\d)(?!\.\s).){2,90}?(?:영향(?:\s?거론)?으로|여파로|힘입어|덕분에|탓에|때문에)\s"
+)
 HEADING = re.compile(r"(?m)^\[(한국|미국|중국|홍콩|일본|대만)\]\s*$")
 
 
@@ -103,6 +108,18 @@ def plain_direction(report: str) -> str:
     return TURN.sub(plain, report)
 
 
+def drop_forced_reasons(report: str) -> str:
+    """Leave the move, take out the reason, when a single stock moved less than 1%."""
+
+    def bare(match):
+        if INDEX.search(match[1]) or re.fullmatch(r"[\d.]+", match[1]):
+            return match[0]
+        print(f"[점검] 1% 미만 등락의 이유 제거: {match[0].strip()[:70]}")
+        return match[1] + match[2]
+
+    return SMALL_MOVE.sub(bare, report)
+
+
 def name_the_exchange(report: str) -> str:
     """The STAR 50 is a Shanghai index and ChiNext a Shenzhen one; say so when a line about
     one exchange cites the other's."""
@@ -122,7 +139,7 @@ def name_the_exchange(report: str) -> str:
 def check(report: str, context: str) -> str:
     """Never let the check itself stop a review."""
     try:
-        report = name_the_exchange(plain_direction(report))
+        report = name_the_exchange(plain_direction(drop_forced_reasons(report)))
         return drop_unreported_sectors(drop_internal_wording(report), context)
     except Exception as exc:  # noqa: BLE001
         print(f"[점검] 건너뜀: {type(exc).__name__}: {exc}")

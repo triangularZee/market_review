@@ -203,6 +203,13 @@ class DigestTest(unittest.TestCase):
         for country in ("중국", "대만", "미국"):
             self.assertNotIn("[공시", td.block(doc, country, changes))
 
+    def test_news_on_a_stock_that_hardly_moved_is_not_a_reason(self):
+        doc = digest(items=[item()])
+        label = lambda changes: td.block(doc, "한국", changes).splitlines()[-1].split("]")[0]
+        self.assertIn("원인 아님", label({"086390": "+0.08%", "000660": "-0.42%"}))
+        self.assertIn("원인 후보", label({"086390": "+0.08%", "000660": "-3.42%"}))
+        self.assertIn("원인 후보", label({}))
+
     def test_closing_note_uses_the_official_close(self):
         note = item(kind="recap", grade="B", segment="after_close", usable_as_cause=False, tickers=[],
                     text_internal="# 국내 마감 · 게임 강세 - 시프트업(+5.78%), 펄어비스(+2.65%), TIGER 게임TOP10(+2.66%) # 중국 마감 · 펄어비스(+2.65%)",

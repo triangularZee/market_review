@@ -204,6 +204,10 @@ def _line(item: dict, changes: dict[str, str], text: str) -> str:
     cause = "원인 후보" if item.get("usable_as_cause") else "원인 아님"
     if cause == "원인 후보" and item.get("grade") != "A" and not market_note and not PRICE_MOVE.search(text):
         cause = "주가 언급 없는 소식"
+    # A stock that hardly moved has nothing to explain, however solid the news is.
+    moves = [abs(float(changes[t["code"]].rstrip("%"))) for t in item.get("tickers", []) if t.get("code") in changes]
+    if cause != "원인 아님" and moves and max(moves) < FILING_MOVE_BIG:
+        cause = "원인 아님"
     at = f" {str(item.get('first_seen', ''))[11:16]}" if market_note else ""
     label = f"{item.get('grade', 'B')}·{SEGMENT.get(item.get('segment'), '')}{at}·" + (
         KIND[kind] if kind in KIND else cause

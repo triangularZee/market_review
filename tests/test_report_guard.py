@@ -52,6 +52,22 @@ class ReportGuardTest(unittest.TestCase):
                      "• 코스피 5,223.44(+0.97%) 반등", "• 삼성전자(+1.06%), 외국인 매수에 증시 반등"):
             self.assertEqual(rg.plain_direction(text), text)
 
+    def test_a_move_under_one_percent_is_not_explained(self):
+        for text, fixed in (
+            ("• 파두(+1.48%)는 공급계약(472억원) 공시 영향으로 상승, SK하이닉스(+0.08%)는 AI·반도체 펀드 13.4조원 출자 결정 공시 영향으로 강보합 마감",
+             "• 파두(+1.48%)는 공급계약(472억원) 공시 영향으로 상승, SK하이닉스(+0.08%)는 강보합 마감"),
+            ("• 어드반테스트(+0.26%)는 전일 미국 엔비디아 주가 상승 영향으로 상승. 이비덴(+1.64%) 강세",
+             "• 어드반테스트(+0.26%)는 상승. 이비덴(+1.64%) 강세"),
+        ):
+            self.assertEqual(rg.drop_forced_reasons(text), fixed)
+        for text in ("• 코스닥(-0.45%)은 기관(-501억원) 매도 영향으로 하락 마감", "• 니케이 225(+0.70%)는 휴전 연장에 힘입어 상승",
+                     "• GS건설(+2.34%)은 공급계약 공시 영향으로 상승", "• 텐센트(-0.44%)는 하락. 알리바바(+3.10%)는 실적 영향으로 상승"):
+            self.assertEqual(rg.drop_forced_reasons(text), text)
+
+    def test_every_review_is_told_not_to_force_a_reason(self):
+        for region, context in (("korea", "[한국]"), ("us", "[미국]"), ("other", "[그외: 국가별 시장]\n[일본]")):
+            self.assertIn("이유를 억지로 찾지 마세요", build_prompt(context, region))
+
     def test_star_50_is_shanghai_and_chinext_is_shenzhen(self):
         text = "[중국]\n• 상해 시장은 과창50 약세\n• 심천 시장은 창업판과 과창50 지수가 2% 넘게 하락"
         fixed = rg.name_the_exchange(text)
