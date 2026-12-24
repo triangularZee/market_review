@@ -181,6 +181,38 @@ class DigestTest(unittest.TestCase):
         self.assertEqual(td.korea_block(broken), "")
         self.assertEqual(td.drop_copied_lines("본문", [broken]), "본문")
 
+    def test_filings_need_a_real_move_and_the_right_time(self):
+        def filed(code, name, at, segment, big=False, text="공급계약 체결 — 금액 614억원"):
+            return dict(code=code, name=name, filed_at=at, segment=segment, big=big, text=text)
+
+        doc = digest(filings=[
+            filed("000001", "가", "2026-12-21T10:00+09:00", "intraday"),
+            filed("000002", "나", "2026-12-21T06:50+09:00", "overnight"),
+            filed("000003", "다", "2026-12-18T16:48+09:00", "overnight", True),
+            filed("000004", "라", "2026-12-21T16:24+09:00", "after_close", True),
+            filed("000005", "마", "2026-12-21T16:30+09:00", "after_close"),
+            filed("000006", "바", "2026-12-21T11:00+09:00", "intraday", True),
+        ])
+        changes = {"000001": "+1.20%", "000002": "-3.40%", "000003": "+3.64%", "000004": "+9.00%"}
+        lines = [x for x in td.block(doc, "한국", changes).splitlines() if x.startswith("- [공시")]
+        self.assertEqual(lines, [
+            "- [공시·직전 거래일 마감 뒤 16:48·원인 후보] 다(+3.64%): 공급계약 체결 — 금액 614억원",
+            "- [공시·개장 전 06:50·원인 후보] 나(-3.40%): 공급계약 체결 — 금액 614억원",
+            "- [공시·마감 후 16:24·원인 아님] 라: 공급계약 체결 — 금액 614억원",
+        ])
+        for country in ("중국", "대만", "미국"):
+            self.assertNotIn("[공시", td.block(doc, country, changes))
+
+    def test_filings_are_priced_and_broken_ones_are_ignored(self):
+        doc = digest(filings=[dict(code="000003", name="다", filed_at="2026-12-21T10:00+09:00",
+                                   segment="intraday", big=False, text="자사주 소각 결정 — 8,150억원 규모")])
+        with patch.object(td, "fetch_changes", return_value={"000003": "+3.64%"}) as prices:
+            self.assertIn("다(+3.64%): 자사주 소각", td.korea_block(doc))
+        self.assertIn("000003", prices.call_args.args[0])
+        before = td.block(digest(), "한국", {})
+        for bad in (None, "x", [None], [{"code": "000003"}], [dict(code="000003", filed_at="어제", text="가")]):
+            self.assertEqual(td.block(digest(filings=bad), "한국", {"000003": "+9.00%"}), before)
+
     def test_prompt_rules_appear_only_with_digest(self):
         self.assertNotIn("원인 후보]", build_prompt("[한국]", "korea"))
         self.assertIn("원인 후보]", build_prompt("[한국]" + td.block(digest(), "한국"), "korea"))

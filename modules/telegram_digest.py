@@ -31,6 +31,9 @@ PRICE_MOVE = re.compile(
     r"주가|특징주|상한가|하한가|신고가|신저가"
     r"|(?:[가-힣A-Z]주|증시|지수|코스피|코스닥|종목)(?:가|는|은|이|도)?\s[^.•]{0,20}(?:강세(?!론)|약세|급등|급락|상승|하락|반등)(?!의| ?(?:전망|가능|기대))"
 )
+# A filing is shown when its stock moved this much (%); big ones (earnings, 10%+ of sales) need less.
+FILING_MOVE, FILING_MOVE_BIG = 3.0, 1.0
+FILINGS_MAX, FILINGS_LATER_MAX = 8, 4
 NOT_REVIEW = re.compile(r"주목\s?할\s?이벤트|일정|캘린더")
 
 
@@ -96,7 +99,8 @@ def load(market: str, report_date: str | None = None, wait_until: str | None = N
         if doc or reason != "파일 없음" or deadline is None or datetime.now(KST) >= deadline:
             break
         time.sleep(5)
-    extra = "".join(f" · {n} {len(doc[k])}건" for k, n in (("china", "중국"), ("taiwan", "대만")) if doc and doc.get(k))
+    named = (("china", "중국"), ("taiwan", "대만"), ("filings", "공시"))
+    extra = "".join(f" · {n} {len(doc[k])}건" for k, n in named if doc and doc.get(k))
     print(f"[digest] {market} {date}: " + (f"{doc['status']} {len(doc['items'])}건{extra}" if doc else f"사용 안 함 ({reason})"))
     return doc
 
@@ -199,6 +203,29 @@ def _line(item: dict, changes: dict[str, str], text: str) -> str:
     return f"- [{label}] " + (f"{', '.join(names)}: " if names and kind != "recap" else "") + text
 
 
+def _filing_lines(doc: dict, changes: dict[str, str]) -> list[str]:
+    """What companies filed themselves. A filing explains today only if it came out before the
+    close and the stock really moved; one after the close is news for tomorrow."""
+    moved, later = [], []
+    for item in doc.get("filings") or []:
+        code, text = item.get("code"), str(item.get("text", "")).strip()
+        at = datetime.fromisoformat(item["filed_at"])
+        if not text:
+            continue
+        if item.get("segment") == "after_close":
+            if item.get("big"):
+                later.append(f"- [공시·마감 후 {at:%H:%M}·원인 아님] {item['name']}: {text}")
+        elif code in changes:
+            size = abs(float(changes[code].rstrip("%")))
+            if size >= FILING_MOVE or item.get("big") and size >= FILING_MOVE_BIG:
+                when = "장중" if item.get("segment") == "intraday" else "개장 전"
+                if f"{at:%Y%m%d}" != doc["trade_date"]:
+                    when = "직전 거래일 마감 뒤"
+                moved.append((size, f"- [공시·{when} {at:%H:%M}·원인 후보] {item['name']}({changes[code]}): {text}"))
+    moved.sort(key=lambda pair: -pair[0])
+    return [line for _, line in moved[:FILINGS_MAX]] + later[:FILINGS_LATER_MAX]
+
+
 @_never_breaks_the_review("")
 def block(doc: dict | None, country: str, changes: dict[str, str] | None = None) -> str:
     """Prompt section for 한국, 중국 or 미국; empty when there is nothing to add."""
@@ -225,6 +252,8 @@ def block(doc: dict | None, country: str, changes: dict[str, str] | None = None)
         text = str(item.get("text_internal", "")).strip()
         if text and item.get("grade") in _grades():
             lines.append(_line(item, {}, text))
+    if country == "한국":
+        lines += _never_breaks_the_review([])(_filing_lines)(doc, changes or {})
     return f"\n<telegram:{country}>\n" + "\n".join(lines) if lines else ""
 
 
@@ -233,6 +262,7 @@ def korea_block(doc: dict | None) -> str:
     if not doc:
         return ""
     codes = [t.get("code", "") for item in doc["items"] for t in item.get("tickers", [])]
+    codes += [str(f.get("code", "")) for f in doc.get("filings") or [] if isinstance(f, dict)]
     return block(doc, "한국", fetch_changes(codes, doc["trade_date"]))
 
 
