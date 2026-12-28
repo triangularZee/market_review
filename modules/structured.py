@@ -22,8 +22,10 @@ from __future__ import annotations
 
 import json
 import re
+from decimal import Decimal
 
 from modules.material import plain, show
+from modules.stock_headlines import repeats
 
 SMALL = 1.0  # a stock that moved less is not explained
 LARGE = {"미국": 2.0, "한국": 5.0, "중국": 3.0, "홍콩": 3.0, "일본": 2.0, "대만": 3.0}  # moves worth a line without a reason
@@ -31,6 +33,7 @@ MOST = {"미국": 14, "한국": 10, "중국": 8, "홍콩": 8, "일본": 6, "대�
 NEAR = (120, 420)  # how far around a stock's name a Korean source may give the reason
 SHARED = 0.4  # share of the reason's words found there
 SHORT_TEXT = 200
+SAME_LINE = 0.55  # two of our own sentences sharing this much say the same thing
 KINDS = ("지수", "업종", "종목", "ETF", "환율·상품")
 ASIA = {"중국", "홍콩", "일본", "대만"}
 
@@ -48,10 +51,12 @@ RULES = """너는 증권사 애널리스트다. {title}에 쓸 내용을 재료�
 - direction: 장이 끝났을 때의 방향. 시세표와 다르면 넣지 않는다.
 - reason: 이유만 적은 짧은 명사구(10~45자). 뒤에 "에 상승" 또는 "에 하락"이 바로 이어진다. 무슨 일이 있었는지 알 수 있게 쓰고, 종목 이름과 등락은 되풀이하지 않는다.
   좋은 예: "UBS의 2027년 최선호주 제시와 비만치료제 성장 기대", "대중국 반도체 수출통제 법안 서명 예고"
-  이유가 아닌 것: "CPO 관련주 강세" 같은 분류나 움직임, "매수세 유입", "차익실현"만 적은 것
+  이유가 아닌 것: "CPO 관련주 강세", "업종 상승세", "3일 중 2일 상한가" 같은 분류나 움직임, "매수세 유입", "차익실현", "외국인·기관 순매수"처럼 사고판 이야기뿐인 것
+- stated: 재료가 그 일을 그 종목의 주가 움직임과 직접 이어 말했으면 true. 소식이 있을 뿐 주가와 이은 말이 없으면 false. 짐작해서 true 로 적지 않는다.
+- 시세표에서 크게 움직인 종목의 이유부터 찾는다.
 - [이유 아님] 표시가 있는 재료는 reasons 의 근거로 쓰지 않는다.
 
-[flow] 시장 전체와 업종의 흐름 2~4개. 하나에 한 가지 이야기. 한 종목의 이야기는 reasons 에만 쓴다.
+[flow] 시장 전체와 업종의 흐름 1~3개. 하나에 한 가지 이야기. 한 종목의 이야기는 reasons 에만 쓰고, 한 줄 평에 쓴 말이나 sectors 에 적을 업종 이름을 되풀이하지 않는다.
 - text: "상승", "마감", "부진"처럼 명사로 끝나는 한 문장(90자 이내). 시세표의 이름은 {{나스닥 종합}}처럼 중괄호 안에 적는다. 코드가 그 자리에 등락률을 붙이므로 등락률은 쓰지 않는다.
 - 금액이나 건수는 재료에 적힌 그대로만 쓴다.
 - up, down: 이 문장이 올랐다고 한 이름, 내렸다고 한 이름.
@@ -61,11 +66,18 @@ RULES = """너는 증권사 애널리스트다. {title}에 쓸 내용을 재료�
 [sectors] 재료가 오늘 크게 올랐거나 내렸다고 말한 업종 가운데 시세표에 없는 것. name 은 재료의 뜻 그대로 한국어로 짧게 ("광섬유", "희토류").
 
 [figures] {figures}
-"""
+{words}"""
 FIGURES = {
-    True: '시세표에 없지만 재료에 숫자로 적힌 것: 다른 지수의 등락률(과창50, 항셍테크 등), 시장 거래대금, 외국인·본토 자금 순매수. label 은 이름, value 는 재료의 숫자에 부호와 단위를 붙인 것("-1.83%", "1.14조 위안"). 1億은 1억이다.',
+    True: '시장 전체의 숫자 가운데 시세표와 <이미 실리는 줄>에 없는 것, 나라마다 많아야 3개: 다른 지수의 등락률(과창50, 항셍테크 등), 시장 전체 거래대금, 외국인·본토 자금의 시장 전체 순매수. 개별 종목이나 ETF 의 숫자는 넣지 않는다. label 은 이름, value 는 재료의 숫자에 부호와 단위를 붙인 것("-1.83%", "1.14조 위안"). 1億은 1억이다.',
     False: "빈 목록으로 둔다.",
 }
+
+
+WORDS = (
+    "\n[용어] 南向資金·北水=본토 자금, 概念股·概念=관련주, 資安·网络安全=보안, 信创=IT 국산화, 漲停·涨停=상한가, 逆勢·逆势=하락장에서도, 族群=업종,"
+    " 沪深两市=상해·심천, 三大法人=3대 법인, 投信=투신, 內銀=중국계 은행, 美團=메이퇀, 新曆年=신정. 한자어를 그대로 읽어 쓰지 않는다."
+    " 億元·亿元 의 통화는 매체를 따른다: 홍콩 매체는 홍콩달러, 대만 매체는 대만달러, 본토 매체는 위안.\n"
+)
 
 
 # ── the question
@@ -79,7 +91,7 @@ def schema(countries: list[str]) -> dict:
     line = items(text=text, up=names, down=names, sources=names)
     return {"type": "OBJECT", "required": ["sections"], "properties": {"sections": items(
         country={"type": "STRING", "enum": countries}, summary=line, flow=line,
-        reasons=items(names=names, direction=side, reason=text, sources=names),
+        reasons=items(names=names, direction=side, reason=text, stated={"type": "BOOLEAN"}, sources=names),
         sectors=items(name=text, direction=side, sources=names),
         figures=items(label=text, value=text, sources=names),
     )}}
@@ -89,7 +101,7 @@ def prompt(review: dict) -> str:
     sections = review["sections"]
     parts = [RULES.format(
         title=review["title"], most="·".join(f"{s['country']} {MOST[s['country']]}" for s in sections),
-        figures=FIGURES[any(s["country"] in ASIA for s in sections)],
+        figures=FIGURES[any(s["country"] in ASIA for s in sections)], words=WORDS if any(s["country"] in ASIA for s in sections) else "",
     )]
     for section in sections:
         parts.append(f"\n===== {section['country']} =====\n<시세표>")
@@ -97,7 +109,8 @@ def prompt(review: dict) -> str:
             rows = [f"{name} {q['change']:+.2f}%" for name, q in section["quotes"].items() if q["kind"] == kind]
             if rows:
                 parts.append(f"{kind}: " + " | ".join(rows))
-        parts.append("\n<재료>")
+        listed = [line.lstrip("•- ") for line in section["before"][1:] if line and "TOP10" not in line and "ETF" not in line and "배," not in line]
+        parts.append("\n<이미 실리는 줄> " + " / ".join(listed) + "\n\n<재료>")
         for key, item in section["sources"].items():
             about = f" ({', '.join(item['about'])})" if item["about"] else ""
             parts.append(f"{key} [{item['tag']}{'' if item['explains'] else '·이유 아님'}]{about} {item['text']}")
@@ -111,8 +124,31 @@ def ask(review: dict) -> dict:
 
 
 # ── the checks
+def _plain_number(value) -> str:
+    return f"{Decimal(str(value).replace(',', '')).normalize():f}"
+
+
 def _numbers(text: str) -> set[str]:
-    return {n.replace(",", "").rstrip(".") for n in re.findall(r"\d[\d,]*(?:\.\d+)?", text)}
+    return {_plain_number(n.rstrip(",")) for n in re.findall(r"\d[\d,]*(?:\.\d+)?", text)}
+
+
+def _source_numbers(text: str) -> set[str]:
+    """The numbers of a source, and the same amounts as a Korean sentence would give them."""
+    found = _numbers(text)
+    for amount, unit in re.findall(r"(\d[\d,]*(?:\.\d+)?)\s*-?(trillion|billion|bn|million|割)", text, re.I):
+        value, unit = Decimal(amount.replace(",", "")), unit.lower()
+        if unit == "trillion":
+            found |= {_plain_number(value), _plain_number(value * 10000)}
+        elif unit in {"billion", "bn"}:
+            found |= {_plain_number(value * 10), _plain_number(value / 1000)}
+        elif unit == "million":  # 3억 7,400만
+            found |= {_plain_number(value / 100), _plain_number(value * 100), str(int(value // 100)), _plain_number(value % 100 * 100)}
+        else:
+            found.add(_plain_number(value * 10))
+    for large, small in re.findall(r"(\d+)조\s*(\d[\d,]*)억", text):
+        value = Decimal(large) + Decimal(small.replace(",", "")) / 10000
+        found |= {_plain_number(round(value, 1)), _plain_number(round(value, 2))}
+    return found
 
 
 def _stems(text: str) -> set[str]:
@@ -142,7 +178,7 @@ class Check:
         return "\n".join(f"{self.section['sources'][k]['tag']} {self.section['sources'][k]['text']}" for k in keys)
 
     def new_numbers(self, text: str, keys: list[str]) -> set[str]:
-        return _numbers(text) - _numbers(self.text_of(keys)) - self.given
+        return _numbers(text) - _source_numbers(self.text_of(keys)) - self.given
 
     def says_so(self, name: str, reason: str, keys: list[str]) -> str | None:
         """Why the cited sources do not carry this reason for this stock, or None when they do."""
@@ -208,6 +244,8 @@ class Check:
         explains = [k for k in keys if self.section["sources"][k]["explains"]]
         if not explains:
             return self.drop("이유", "이유로 쓸 수 없는 재료", label)
+        if not item.get("stated", True):
+            return self.drop("이유", "재료가 주가와 잇지 않은 소식", label)
         extra = self.new_numbers(reason, keys)
         if not reason or extra:
             return self.drop("이유", f"재료에 없는 숫자 {', '.join(sorted(extra))}" if extra else "이유가 비어 있음", label)
@@ -247,7 +285,7 @@ class Check:
             return self.drop("숫자", "재료 번호나 값이 없음", f"{label} {value}")
         if self.name(label):
             return None  # the table already has it
-        missing = {n for n in _numbers(value) if not any(n in s or s in n and "." in s for s in _numbers(self.text_of(keys)))}
+        missing = {n for n in _numbers(value) if not any(n in s or s in n and "." in s for s in _source_numbers(self.text_of(keys)))}
         if missing:
             return self.drop("숫자", f"재료에 없는 숫자 {', '.join(sorted(missing))}", f"{label} {value}")
         return {"label": label, "value": value, "sources": keys}
@@ -266,24 +304,42 @@ def verify(answer: dict, review: dict) -> tuple[list[dict], list[dict]]:
         kept.append({
             "country": section["country"],
             "summary": each("summary", lambda item: check.line("한 줄 평", item, False), 2),
-            "flow": each("flow", lambda item: check.line("흐름", item, True), 4),
+            "flow": each("flow", lambda item: check.line("흐름", item, True), 3),
             "reasons": each("reasons", check.reason, MOST[section["country"]]),
             "sectors": each("sectors", check.sector, 12),
-            "figures": each("figures", check.figure, 5),
+            "figures": each("figures", check.figure, 3),
         })
+        bare = lambda item: re.sub(r"\{[^{}]*\}", "", item["text"])  # two lines may be about the same names
+        said_already = [bare(item) for item in kept[-1]["summary"]]
+        for item in list(kept[-1]["flow"]):
+            if repeats(bare(item), said_already, SAME_LINE):
+                kept[-1]["flow"].remove(item)
+                check.drop("흐름", "앞 문장과 겹침", item["text"])
+            else:
+                said_already.append(bare(item))
+        # A line about stocks that are explained one by one below would say the same thing twice.
+        explained = {name for item in kept[-1]["reasons"] for name in item["names"]}
+        for item in list(kept[-1]["flow"]):
+            stocks = {n for n in map(check.name, re.findall(r"\{([^{}]*)\}", item["text"])) if section["quotes"][n]["kind"] == "종목"}
+            if stocks and stocks <= explained:
+                kept[-1]["flow"].remove(item)
+                check.drop("흐름", "아래 이유와 겹침", item["text"])
         out += check.out
     return kept, out
 
 
 # ── the text
-def _filled(text: str, section: dict) -> str:
-    """'{나스닥 종합}은 상승' -> '나스닥 종합(+0.63%)은 상승'. A name repeated in one line keeps one number."""
-    seen = set()
+def _filled(text: str, section: dict, told: set[str]) -> str:
+    """'{나스닥 종합}은 상승' -> '나스닥 종합(+0.63%)은 상승'. A name repeated in one line keeps one number,
+    and an index keeps one in the whole Daily Review."""
+    seen = set(told)
 
     def put(match):
         name = section["alias"][plain(match[1])]
         first = name not in seen
         seen.add(name)
+        if section["quotes"][name]["kind"] == "지수":
+            told.add(name)
         return show(name, section) if first else name
 
     return re.sub(r"\{([^{}]*)\}", put, text)
@@ -307,14 +363,15 @@ def _rest(section: dict, kept: dict) -> str:
 def render(kept: list[dict], review: dict) -> str:
     lines = [review["title"]]
     for section, part in zip(review["sections"], kept):
+        summary, daily = set(), set()
         lines += ["", f"[{section['country']}]"] if len(review["sections"]) > 1 else []
-        lines += ["", "<한 줄 평>", *(f"- {_filled(item['text'], section)}" for item in part["summary"])] if part["summary"] else []
+        lines += ["", "<한 줄 평>", *(f"- {_filled(item['text'], section, summary)}" for item in part["summary"])] if part["summary"] else []
         before = list(section["before"])
         if part["figures"]:  # right after the indices
             end = before.index("") if "" in before else len(before)
             before[end:end] = ["• " + " | ".join(f"{f['label']} {f['value']}" for f in part["figures"])]
         lines += ["", *before, "", "Daily Review"]
-        lines += [f"• {_filled(item['text'], section)}" for item in part["flow"]]
+        lines += [f"• {_filled(item['text'], section, daily)}" for item in part["flow"]]
         for item in part["reasons"]:
             lines.append(f"• {item['reason']}에 {', '.join(show(n, section) for n in item['names'])} {_verb(item['names'], section, item['up'])}")
         sectors = [("·".join(s["name"] for s in part["sectors"] if s["up"] is up), word) for up, word in ((True, "강세"), (False, "약세"))]
@@ -364,5 +421,8 @@ if __name__ == "__main__":
     parser.add_argument("--answer", help="saved answer; without it the model is asked (paid)")
     args = parser.parse_args()
     load = lambda name: json.loads(Path(name).read_text(encoding="utf-8"))
-    text, *_, measures = write(load(args.inputs), load(args.answer) if args.answer else None)
+    text, answer, left_out, measures = write(load(args.inputs), load(args.answer) if args.answer else None)
+    if not args.answer:  # an answer that was paid for is kept beside its input
+        for part, value in (("answer", answer), ("left_out", left_out), ("measures", measures)):
+            Path(args.inputs.replace("_inputs", f"_{part}")).write_text(json.dumps(value, ensure_ascii=False, indent=1), encoding="utf-8")
     print("\n" + text + "\n\n" + json.dumps(measures, ensure_ascii=False))

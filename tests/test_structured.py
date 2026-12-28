@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import unittest
+from datetime import datetime
 from unittest.mock import patch
 
 import pandas as pd
@@ -33,8 +34,8 @@ def review():
     return {"title": "26.12.24 미국 마감시황", "date": "2026-12-24", "sections": [section]}
 
 
-def reason(names, direction, text, *sources):
-    return {"names": names, "direction": direction, "reason": text, "sources": list(sources)}
+def reason(names, direction, text, *sources, stated=True):
+    return {"names": names, "direction": direction, "reason": text, "stated": stated, "sources": list(sources)}
 
 
 def answer(**parts):
@@ -90,6 +91,29 @@ class CheckTest(unittest.TestCase):
         self.assertIsNone(check.says_so("안랩", "태양광 생산능력 규제", ["KT1"]))
         self.assertEqual(check.says_so("안랩", why, ["KN1", "KN2"]), "재료가 그 종목을 말하지 않음")
 
+    def test_news_that_the_source_does_not_tie_to_the_price_is_no_reason(self):
+        """강소형통광전 +4.61%: the article only said the offering was made smaller (12/28)."""
+        kept, out = self.left(reasons=[reason(["비자"], "up", "연말 소비 호조", "US1", stated=False)])
+        self.assertEqual((kept["reasons"], out), ([], ["재료가 주가와 잇지 않은 소식"]))
+
+    def test_the_same_amount_in_another_unit(self):
+        numbers = structured._source_numbers("Ares to pay about $1 billion, or $374 million; 1.13万亿; 保有率1割未満; 2조 3,400억")
+        self.assertTrue({"10", "3", "7400", "3.74", "1.13", "2.3", "2.34"} <= numbers)
+        self.assertFalse({"11", "100", "7.4"} & numbers)
+        self.assertEqual(structured._numbers("5,290.62억 10.0% 3000개"), {"5290.62", "10", "3000"})
+
+    def test_one_story_is_told_once(self):
+        line = lambda text: {"text": text, "up": [], "down": [], "sources": ["UT1"]}
+        first = "거래대금이 12억 달러로 줄고 대부분 종목이 내리며 약보합 마감"
+        kept, out = self.left(summary=[line(first)], flow=[line("거래대금이 12억 달러로 줄고 대부분 종목이 하락 마감"), line("장 후반 반도체 업종 부진")])
+        self.assertEqual(([f["text"] for f in kept["flow"]], out), (["장 후반 반도체 업종 부진"], ["앞 문장과 겹침"]))
+
+    def test_a_line_that_repeats_the_reasons_is_left_out(self):
+        line = lambda text: {"text": text, "up": [], "down": [], "sources": ["UT1", "US1"]}
+        kept, out = self.left(flow=[line("{나스닥 종합} 상승 속 {비자} 강세"), line("{비자}와 {오라클} 강세"), line("{나스닥 종합} 상승폭 축소")],
+                              reasons=[reason(["비자"], "up", "연말 소비 호조", "US1")])
+        self.assertEqual(([f["text"] for f in kept["flow"]], out), (["{비자}와 {오라클} 강세", "{나스닥 종합} 상승폭 축소"], ["아래 이유와 겹침"]))
+
     def test_a_stock_is_explained_once(self):
         kept, out = self.left(reasons=[reason(["비자"], "up", "연말 소비 호조", "US1"), reason(["비자"], "up", "소비 지출 증가", "US1")])
         self.assertEqual((len(kept["reasons"]), out), (1, ["이미 쓴 종목"]))
@@ -137,6 +161,12 @@ class RenderTest(unittest.TestCase):
         ]))
         self.assertEqual((measures["explained"], measures["cited"]["종목 기사"]), (1, 1))
 
+    def test_an_index_shows_its_change_once_a_stock_every_time(self):
+        line = lambda text: {"text": text, "up": [], "down": [], "sources": ["UT1"]}
+        with contextlib.redirect_stdout(io.StringIO()):
+            text = structured.write(review(), answer(flow=[line("{나스닥 종합} 상승 출발, {비자} 강세"), line("{나스닥 종합} 상승폭 축소, {비자} 유지")]))[0]
+        self.assertIn("• 나스닥 종합(+0.63%) 상승 출발, 비자(+1.51%) 강세\n• 나스닥 종합 상승폭 축소, 비자(+1.51%) 유지", text)
+
     def test_nothing_left_is_not_a_review(self):
         with self.assertRaises(ValueError), contextlib.redirect_stdout(io.StringIO()):
             structured.write(review(), answer(reasons=[reason(["테슬라"], "up", "성장 기대", "UT1")]))
@@ -175,13 +205,56 @@ class MaterialTest(unittest.TestCase):
         codes = {"TIGER 반도체": ("TIGER 반도체", "091230"), "삼성전자": ("삼성전자", "005930")}
         data = {"global_indicators": pd.DataFrame([{"종목명": "코스피", "현재가": "5139.09", "등락률(%)": "-2.05", "분류": "국내지수"}]), "investor": {}}
         with patch.object(material, "_domestic_code", side_effect=codes.get), \
-                patch.object(material.stock_headlines, "fetch", return_value={}), \
+                patch.object(material.stock_headlines, "fetch", return_value={}), patch.object(material, "most_traded", return_value={}), \
                 patch.object(material.telegram_digest, "fetch_changes", return_value={"091230": "-3.12%", "005930": "-2.72%"}):
             section = material.korea_section(data, doc, "2026-12-28")
         self.assertEqual({n: q["change"] for n, q in section["quotes"].items()}, {"코스피": -2.05, "TIGER 반도체": -3.12, "삼성전자": -2.72})
         self.assertNotIn("반도체", section["alias"])  # and the 15:30 close replaces the note's own number
         self.assertEqual(section["before"], ["주요 지수:", "• 코스피 5,139.09 (-2.05%)"])
         self.assertEqual(section["sources"]["KT1"]["tag"], "마감 정리 마감 뒤 16:44")
+
+    def test_the_most_traded_list_gives_names_not_changes(self):
+        class Reply:
+            raise_for_status = lambda self: None
+            json = lambda self: {"stocks": [{"stockName": "KODEX 200", "itemCode": "069500", "stockEndType": "etf"},
+                                            {"stockName": "현대차", "itemCode": "005380", "stockEndType": "stock", "fluctuationsRatio": "-5.82"}]}
+        with patch.object(material.requests, "get", return_value=Reply()):
+            self.assertEqual(material.most_traded(), {"현대차": "005380"})
+
+    def test_a_move_answers_to_the_spelling_of_its_post(self):
+        section = material.new_section("미국", "2026-12-24")
+        material.quote(section, "오로라 카나비스", 7.9, "종목", also=("ACB",))
+        doc = {"items": [{"moves": [{"name": "오로라 캐나비스", "ticker": "ACB", "dir": "up"}]}]}
+        material._look_up(section, doc, None)
+        self.assertEqual(section["alias"][material.plain("오로라 캐나비스")], "오로라 카나비스")
+
+    def test_taiwanese_names_come_from_the_official_lists(self):
+        class Reply:
+            raise_for_status = lambda self: None
+            json = lambda self: [{"公司簡稱": "健策", "英文簡稱": "JENTECH", "CompanyAbbreviation": "穩懋", "Symbol": "WIN"}, {"公司簡稱": "甲", "英文簡稱": ""}]
+        with patch.object(material.requests, "get", return_value=Reply()):
+            self.assertEqual(material.taiwan_names(), {"健策": "JENTECH", "穩懋": "WIN"})
+
+    def test_taiwan_section(self):
+        frame = pd.DataFrame([{"종목명": "健策", "종가": "5000", "등락": "190", "거래대금": 9e9}, {"종목명": "台積電", "종가": "2110", "등락": "0", "거래대금": 8e10}])
+        frame.attrs.update(taiex={"value": "37870.34", "change_pct": "-0.45", "date": "2026-12-28"}, sectors=[("광전", 0.97)], flows={"외국인": 17.1, "투신": 23.4})
+        story = {"title": "健策重返5千元", "source": "工商時報", "summary": "小摩看好"}
+        data = {"markets": {"대만": frame}, "global_indicators": pd.DataFrame(),
+                "news": {"topics": {"taiwan_market": [{"title": "TAIEX closes lower - Reuters", "source": "Reuters", "published_date": "2026-12-28"}]}, "local": {}},
+                "movers": {"대만": {"movers": [{"name": "健策", "names": ["健策"], "change": 3.95, "articles": [story]}], "market": []}}}
+        with patch.object(material, "taiwan_names", return_value={"健策": "JENTECH"}):
+            section = material.asia_section("대만", data, None, "2026-12-28")
+        self.assertEqual(section["before"][:3], ["주요 지수:", "• TAIEX -0.45%(37,870.34)", "• 거래소 집계 순매수(억 대만달러): 외국인 +17.1, 투신 +23.4"])
+        self.assertEqual(section["before"][-1], "거래대금 TOP10: TSMC(0.00%), JENTECH(+3.95%)")
+        self.assertEqual(section["quotes"]["광전 업종"]["change"], 0.97)
+        self.assertEqual(section["sources"]["WS1"]["about"], ["JENTECH"])
+        self.assertEqual(section["sources"]["WN1"]["text"], "TAIEX closes lower")
+        self.assertIn("거래소 집계 순매수", structured.prompt({"title": "t", "sections": [section]}))
+
+    def test_today_asks_for_the_last_day(self):
+        today, before = datetime.now(stock_headlines.KST).replace(tzinfo=None), datetime(2026, 12, 1)
+        self.assertEqual(stock_headlines.queries(["안랩"], today, "한국"), ['"안랩" 특징주 when:1d', '"안랩" when:1d'])
+        self.assertIn("after:2026-12-01 before:2026-12-03", stock_headlines.queries(["안랩"], before, "한국")[0])
 
     def test_company_names_in_headlines(self):
         self.assertEqual(stock_headlines.spellings("Micron Technology Inc", "MU"), ["Micron Technology", "Micron", "MU"])

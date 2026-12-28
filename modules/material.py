@@ -35,6 +35,11 @@ CODE = {"미국": {"US"}, "한국": {"KR"}, "중국": {"CN"}, "홍콩": {"HK"}, 
 KIND = {"recap": "마감 정리", "reason": "이유 글", "news": "소식", "event": "소식", "opinion": "의견", "report": "증권사 의견"}
 WHEN = {"overnight": "개장 전", "intraday": "장중", "after_close": "마감 뒤"}
 HEADLINES, PER_OUTLET = 40, 8  # per country
+MOST_TRADED = "https://m.stock.naver.com/api/stocks/priceTop/{}"
+TAIWAN_NAMES = (  # official lists: company short name, English short name
+    ("https://openapi.twse.com.tw/v1/opendata/t187ap03_L", "公司簡稱", "英文簡稱"),
+    ("https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O", "CompanyAbbreviation", "Symbol"),
+)
 SECTOR_FUNDS = ("XLK", "XLC", "XLY", "XLP", "XLF", "XLRE.K", "XLV", "XLI", "XLB", "XLU", "XLE")
 SHORT = {"AMD(어드밴스드 마이크로 디바이시스)": "AMD", "제너럴 모터스 컴퍼니": "GM"}  # names too long to print beside a number
 TAIL = re.compile(r" (?:Class [A-C]|컴퍼니|글로벌|홀딩스|그룹|코퍼레이션)$")
@@ -160,6 +165,22 @@ def _domestic_code(name: str) -> tuple[str, str] | None:
     return None
 
 
+def most_traded() -> dict[str, str]:
+    """{name: code} of the stocks with the largest turnover, without funds. Their changes on this
+    page are after-hours ones, so only the names are taken."""
+    found = {}
+    for market, count in (("KOSPI", 25), ("KOSDAQ", 20)):
+        try:
+            response = requests.get(MOST_TRADED.format(market), params={"page": 1, "pageSize": 60}, headers=quote_check.HEADERS, timeout=10)
+            response.raise_for_status()
+            rows = [x for x in response.json()["stocks"] if x.get("stockEndType") == "stock"]
+        except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
+            print(f"[재료] {market} 거래대금 상위 조회 실패: {type(exc).__name__}")
+            continue
+        found.update({x["stockName"]: x["itemCode"] for x in rows[:count]})
+    return found
+
+
 def korea_section(data: dict, doc: dict | None, date: str) -> dict:
     section = new_section("한국", date)
     indices = []
@@ -191,7 +212,8 @@ def korea_section(data: dict, doc: dict | None, date: str) -> dict:
                     codes[plain(row["종목명"])] = str(row.get("종목코드", ""))
     telegram(section, doc)
     filings(section, doc)
-    wanted = {item["name"]: item["code"] for item in (doc or {}).get("filings") or []}
+    traded = most_traded()
+    wanted = traded | {item["name"]: item["code"] for item in (doc or {}).get("filings") or []}
     for item in (doc or {}).get("items") or []:
         wanted.update({t["name"]: t["code"] for t in item.get("tickers") or []})
         wanted.update(item.get("priced") or {})
@@ -286,7 +308,12 @@ def _look_up(section: dict, doc: dict | None, quotes) -> None:
     spoken = {name: (quote_check._names(name), said) for name, said in named_in(section)}
     for item in (doc or {}).get("items") or []:
         for move in item.get("moves") or []:
-            spoken.setdefault(move["name"], ([move["ticker"], move["name"]] if move["ticker"] else [move["name"]], None))
+            names = [move["ticker"], move["name"]] if move["ticker"] else [move["name"]]
+            known = next((section["alias"][plain(n)] for n in names if plain(n) in section["alias"]), None)
+            if known:  # the ticker is in the table: let the post's own spelling answer to it as well
+                section["alias"].setdefault(plain(move["name"]), known)
+            else:
+                spoken.setdefault(move["name"], (names, None))
     left = {name: tries for name, tries in spoken.items() if not any(plain(n) in section["alias"] for n in tries[0])}
     with ThreadPoolExecutor(6) as pool:
         list(pool.map(lambda tries: [quotes.stock(n) for n in tries[0]], left.values()))
@@ -294,13 +321,30 @@ def _look_up(section: dict, doc: dict | None, quotes) -> None:
         for name in names:
             found = quotes.stock(name)
             if found and (found[2] or said is not None and abs(found[1] - said) <= quote_check.CLOSE):
-                quote(section, found[0], found[1], "종목", also=(name,))
+                quote(section, found[0], found[1], "종목", also=(name,) if said is not None else names)
                 break
 
 
 # ── Asia
+def taiwan_names() -> dict[str, str]:
+    names = {}
+    for url, local, english in TAIWAN_NAMES:
+        try:
+            response = requests.get(url, headers=quote_check.HEADERS, timeout=15)
+            response.raise_for_status()
+            names.update({str(x[local]).strip(): str(x[english]).strip() for x in response.json() if str(x.get(english, "")).strip()})
+        except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
+            print(f"[재료] 대만 영문 이름 조회 실패: {type(exc).__name__}")
+    return names
+
+
 def asia_section(country: str, data: dict, doc: dict | None, date: str) -> dict:
-    section, display = new_section(country, date), other._display_name
+    section, official = new_section(country, date), taiwan_names() if country == "대만" else {}
+
+    def display(name) -> str:
+        shown = other._display_name(name)
+        return official.get(shown, shown) if shown == str(name).strip() else shown
+
     indicators, frames = data.get("global_indicators"), {m: (data.get("markets") or {}).get(m) for m in other.COUNTRY_MARKETS[country]}
     taiex = next((frame.attrs["taiex"] for frame in frames.values() if isinstance(frame, pd.DataFrame) and frame.attrs.get("taiex")), None)
     if country == "대만" and taiex:
@@ -333,7 +377,7 @@ def asia_section(country: str, data: dict, doc: dict | None, date: str) -> dict:
             tops.append(f"{label}거래대금 TOP{other.TOP_COUNT}: " + ", ".join(show(n, section) for n in shown))
         flows = frame.attrs.get("flows") or {}
         if flows:
-            source(section, "X", "거래소 집계", "순매수(억 대만달러): " + ", ".join(f"{k} {v:+,.1f}" for k, v in flows.items()))
+            section["before"].append("• 거래소 집계 순매수(억 대만달러): " + ", ".join(f"{k} {v:+,.1f}" for k, v in flows.items()))
     section["before"] += ["", *tops] if tops else []
 
     telegram(section, doc)

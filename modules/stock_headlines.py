@@ -65,13 +65,19 @@ def names_it(title: str, names: list[str]) -> bool:
     )
 
 
-def _search(names: list[str], day: datetime, country: str) -> list[ET.Element]:
+def queries(names: list[str], day: datetime, country: str) -> list[str]:
+    """A date range finds a fraction of what 'the last day' finds (12/28: KH바텍 0 of 7 headlines),
+    so a review of today asks for the last day."""
     if country == "한국":
-        query, locale = f'"{names[0]}" (주가 OR 특징주) after:{day:%Y-%m-%d} before:{day + timedelta(days=1):%Y-%m-%d}', "hl=ko&gl=KR&ceid=KR:ko"
-    else:
-        terms = " OR ".join(f'"{n}"' if not n.isupper() else f'"{n} stock"' for n in names)
-        query = f"({terms}) (stock OR shares) after:{day:%Y-%m-%d} before:{day + timedelta(days=2):%Y-%m-%d}"
-        locale = "hl=en-US&gl=US&ceid=US:en"
+        if day.date() == datetime.now(KST).date():
+            return [f'"{names[0]}" 특징주 when:1d', f'"{names[0]}" when:1d']
+        return [f'"{names[0]}" (주가 OR 특징주) after:{day:%Y-%m-%d} before:{day + timedelta(days=2):%Y-%m-%d}']
+    terms = " OR ".join(f'"{n}"' if not n.isupper() else f'"{n} stock"' for n in names)
+    return [f"({terms}) (stock OR shares) after:{day:%Y-%m-%d} before:{day + timedelta(days=2):%Y-%m-%d}"]
+
+
+def _search(query: str, country: str) -> list[ET.Element]:
+    locale = "hl=ko&gl=KR&ceid=KR:ko" if country == "한국" else "hl=en-US&gl=US&ceid=US:en"
     url = f"https://news.google.com/rss/search?q={quote(query)}&{locale}"
     for wait in (2, 0):
         try:
@@ -94,7 +100,7 @@ def fetch(movers: dict[str, dict], date: str, country: str = "미국") -> dict[s
     def one(item):
         name, mover = item
         names, kept = spellings(mover["english"], mover["code"]), []
-        for entry in _search(names, day, country) if names else []:
+        for entry in (e for query in queries(names, day, country) for e in _search(query, country)) if names else ():
             outlet = (entry.findtext("source") or "").strip()
             title = re.sub(r"\s+", " ", unescape(entry.findtext("title") or "")).strip().removesuffix(f" - {outlet}").strip()
             try:
