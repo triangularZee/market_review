@@ -65,8 +65,14 @@ def digest_date(market: str, report_date: str | None = None) -> str:
     return datetime.now(ZoneInfo("America/New_York") if market == "us" else KST).strftime("%Y%m%d")
 
 
-def _read(market: str, date: str) -> tuple[dict | None, str]:
-    path = Path(os.environ.get("DIGEST_DIR") or DEFAULT_DIR) / f"digest_{market}_{date}.json"
+def _variant(market: str) -> str:
+    """DIGEST_VARIANT=ai reads digest_us_ai_<date>.json, the US digest whose posts a model picked."""
+    return os.environ.get("DIGEST_VARIANT", "").strip() if market == "us" else ""
+
+
+def _read(market: str, date: str, variant: str = "") -> tuple[dict | None, str]:
+    name = f"digest_{market}_{variant}_{date}.json" if variant else f"digest_{market}_{date}.json"
+    path = Path(os.environ.get("DIGEST_DIR") or DEFAULT_DIR) / name
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -94,14 +100,21 @@ def load(market: str, report_date: str | None = None, wait_until: str | None = N
     if wait_until:
         hour, minute = map(int, wait_until.split(":"))
         deadline = datetime.now(KST).replace(hour=hour, minute=minute, second=0, microsecond=0)
-    while True:
-        doc, reason = _read(market, date)
-        if doc or reason != "파일 없음" or deadline is None or datetime.now(KST) >= deadline:
+    # The usual digest stands in for a variant that did not arrive in time.
+    for variant in dict.fromkeys((_variant(market), "")):
+        while True:
+            doc, reason = _read(market, date, variant)
+            if doc or reason != "파일 없음" or deadline is None or datetime.now(KST) >= deadline:
+                break
+            time.sleep(5)
+        if doc:
             break
-        time.sleep(5)
+        if variant:
+            print(f"[digest] {market} {date} {variant}: 사용 안 함 ({reason}), 평소 요약으로 대신함")
     named = (("china", "중국"), ("taiwan", "대만"), ("filings", "공시"))
     extra = "".join(f" · {n} {len(doc[k])}건" for k, n in named if doc and doc.get(k))
-    print(f"[digest] {market} {date}: " + (f"{doc['status']} {len(doc['items'])}건{extra}" if doc else f"사용 안 함 ({reason})"))
+    label = f"{market} {date}" + (f" {variant}" if doc and variant else "")
+    print(f"[digest] {label}: " + (f"{doc['status']} {len(doc['items'])}건{extra}" if doc else f"사용 안 함 ({reason})"))
     return doc
 
 

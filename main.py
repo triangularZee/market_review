@@ -15,7 +15,7 @@ from pathlib import Path
 import readers
 from check_sent import record
 from gemini_reporter import generate_report, lines_not_in_note_style
-from modules import etf_flow, korea, other, report_guard, telegram_digest, us
+from modules import etf_flow, korea, other, quote_check, report_guard, telegram_digest, us
 from modules.trading_day import closed_countries
 from naver_scraper import fetch_global_indicators
 
@@ -97,6 +97,7 @@ def main() -> None:
         "--send-readers", action="store_true",
         help="--send-telegram 과 함께: 본인에게 보낸 글을 수신 목록(TELEGRAM_READERS)에도 그대로 전송",
     )
+    parser.add_argument("--check-quotes", action="store_true", help="미국: 종목 등락률과 이유의 방향을 시세와 대조")
     parser.add_argument("--print-context", action="store_true", help="Gemini 입력 컨텍스트만 출력")
     parser.add_argument(
         "--report-date",
@@ -132,6 +133,12 @@ def main() -> None:
                 digests[market] = telegram_digest.load(
                     market, args.report_date, None if {"kr": "한국", "us": "미국"}[market] in closed else args.wait_digest
                 )
+
+    if args.check_quotes and digests.get("us"):
+        try:
+            digests["us"] = quote_check.drop_reversed(digests["us"], digests["us"]["trade_date"])
+        except Exception as exc:  # noqa: BLE001
+            print(f"[대조] 방향 확인 건너뜀: {type(exc).__name__}: {exc}")
 
     if args.region == "other":
         jobs = collect_asia_contexts(not args.no_news, args.report_date, digests, closed)
@@ -186,6 +193,8 @@ def publish(
 ) -> None:
     report = generate_report(context, args.region, args.report_date, countries)
     report = report_guard.check(telegram_digest.drop_copied_lines(report, list(digests.values())), context)
+    if args.check_quotes and args.region == "us":
+        report = quote_check.check(report, context, telegram_digest.digest_date("us", args.report_date))
     report = etf_flow.insert(report, context)
     report += closed_note(countries, closed)
     if args.save_dir:
