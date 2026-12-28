@@ -143,9 +143,10 @@ def _collect_news(report_date: str, direction: int = 0) -> dict:
     )
     selected = {}
     seen = set()
+    topics = {topic: this_session(articles, report_date) for topic, articles in topics.items()}
     for topic, articles in topics.items():
         chosen = select_market_news(
-            this_session(articles, report_date),
+            articles,
             US_NEWS_TERMS,
             US_PREFERRED_SOURCES,
             report_date,
@@ -162,6 +163,7 @@ def _collect_news(report_date: str, direction: int = 0) -> dict:
     return {
         "topics": selected,
         "context": generate_news_context(selected),
+        "headlines": topics,
     }
 
 
@@ -169,7 +171,9 @@ def collect(
     include_news: bool = True,
     global_indicators: pd.DataFrame | None = None,
     report_date: str | None = None,
+    judged: bool = True,
 ) -> dict:
+    """judged=False keeps every headline of the session for the structured review to read."""
     data = {
         "global_indicators": global_indicators
         if global_indicators is not None
@@ -192,13 +196,17 @@ def collect(
             data[f"{key}_error"] = str(exc)
             print(f"[us] {key} unavailable: {exc}")
     data["market_date"] = _us_market_date(report_date)
-    data["etf_flow"] = etf_flow.build(data["market_date"])
+    data["etf_funds"] = []
+    data["etf_flow"] = etf_flow.build(data["market_date"], data["etf_funds"])
     if include_news:
         try:
             data["news"] = _collect_news(
                 data["market_date"],
                 _market_direction(data["global_indicators"]),
             )
+            headlines = data["news"].pop("headlines", {})
+            if not judged:
+                data["headlines"] = headlines
         except Exception as exc:
             data["news_error"] = str(exc)
     return data

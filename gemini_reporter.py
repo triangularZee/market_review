@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import time
@@ -429,14 +430,31 @@ def generate_report(
     if not GEMINI_API_KEY:
         raise ValueError("GOOGLE_AI_API_KEY 환경변수가 필요합니다.")
 
-    prompt = build_prompt(context, region, report_date, countries)
+    return _clean_response(
+        _answer(build_prompt(context, region, report_date, countries)),
+        allow_korea_top5="<korea_investor_top5_by_subject_combined>" in context,
+    )
+
+
+def generate_json(prompt: str, schema: dict) -> dict:
+    """An answer in the given shape (modules/structured.py)."""
+    if not GEMINI_API_KEY:
+        raise ValueError("GOOGLE_AI_API_KEY 환경변수가 필요합니다.")
+    answer = json.loads(_answer(prompt, {"responseMimeType": "application/json", "responseSchema": schema}))
+    if not isinstance(answer, dict):
+        raise ValueError("JSON 객체가 아닌 응답")
+    return answer
+
+
+def _answer(prompt: str, extra: dict | None = None) -> str:
+    """The text of the first model that answers. extra goes into generationConfig."""
     last_error: Exception | None = None
     models = _models_to_try()
 
     for index, model in enumerate(models):
         payload = {
             "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": _generation_config_for_model(model),
+            "generationConfig": {**_generation_config_for_model(model), **(extra or {})},
         }
         try:
             result = _request_gemini(payload, model)
@@ -449,12 +467,8 @@ def generate_report(
             if not candidates:
                 raise ValueError(f"Gemini 응답 없음: {result}")
             parts = candidates[0].get("content", {}).get("parts", [])
-            visible_text = "\n".join(
+            return ("" if extra else "\n").join(
                 part.get("text", "") for part in parts if not part.get("thought")
-            )
-            return _clean_response(
-                visible_text,
-                allow_korea_top5="<korea_investor_top5_by_subject_combined>" in context,
             )
         except requests.HTTPError as exc:
             last_error = exc

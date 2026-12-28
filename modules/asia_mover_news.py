@@ -307,17 +307,18 @@ def contradicts_index(title: str, moves: list[float]) -> bool:
 
 def select_titles(
     articles: list[dict], country: str, date: str, change: float = 0.0,
-    names: list[str] | None = None, code: str = "", limit: int = TITLES_PER_STOCK,
+    names: list[str] | None = None, code: str = "", limit: int = TITLES_PER_STOCK, judged: bool = True,
 ) -> list[dict]:
     """Same-day headlines that state a reason. For a stock they must also name it and
-    say it moved the way it did: plain company news does not explain a price."""
+    say it moved the way it did: plain company news does not explain a price.
+    judged=False leaves what a headline means to the reader and keeps only the checks of form."""
     ranked = []
     for order, article in enumerate(articles):
         title, source = article["title"], article["source"]
         plain = unicodedata.normalize("NFKC", title)
         if not _this_session(article, country, date):
             continue
-        if NOISE.search(plain) or BLOCKED_SOURCES.search(source):
+        if judged and NOISE.search(plain) or BLOCKED_SOURCES.search(source):
             continue
         if names is not None:
             folded = plain.casefold()
@@ -331,17 +332,17 @@ def select_titles(
             position = 0
         summary = unicodedata.normalize("NFKC", article.get("summary", ""))
         reasons = len(set(REASON.findall(f"{plain} {summary}")))
-        if not reasons:
+        if judged and not reasons:
             continue
         up, down = bool(UP.search(plain)), bool(DOWN.search(plain))
-        if change and (up == down or (change > 0) != up):
+        if judged and change and (up == down or (change > 0) != up):
             continue
         quoted = [abs(float(p) - abs(change)) for p in PERCENT.findall(plain)]
-        if change and quoted and min(quoted) > 4:
+        if judged and change and quoted and min(quoted) > 4:
             continue  # another day's move, or another listing's
         preferred = any(p.casefold() in source.casefold() for p in PREFERRED[country])
         score = (
-            2 * min(reasons, 3) + (4 if summary else 0) + (3 if preferred else 0) + (2 if up != down else 0)
+            (2 * min(reasons, 3) + (2 if up != down else 0) if judged else 0) + (4 if summary else 0) + (3 if preferred else 0)
             + (2 if 0 <= position <= 6 else 0) - order * 0.05
         )
         ranked.append((score, article))
@@ -381,7 +382,7 @@ def _is_close(article: dict, date: str) -> bool:
 
 def fetch_mover_news(
     markets: dict, country_markets: dict[str, list[str]], report_date: str = "",
-    china_moves: list[float] | None = None,
+    china_moves: list[float] | None = None, judged: bool = True,
 ) -> dict[str, dict]:
     """{country: {"movers": [{name, change, articles}], "market": [articles]}}"""
     date = report_date or _now().strftime("%Y-%m-%d")
@@ -405,10 +406,11 @@ def fetch_mover_news(
             word = "株" if country == "일본" else "股價"
             articles = _search_summaries(f"{name} {word}", country) + articles
         mover["articles"] = select_titles(
-            articles, country, date, mover["change"], mover["names"], mover["code"]
+            articles, country, date, mover["change"], mover["names"], mover["code"],
+            **({} if judged else {"limit": 2 * TITLES_PER_STOCK, "judged": False}),
         )
         for article in mover["articles"]:
-            _add_summary(article, country, mover["change"])
+            _add_summary(article, country, mover["change"] if judged else 0.0)
 
     queries = [(q, c, date) for c in movers for q in MARKET_QUERIES.get(c, ())]
     with ThreadPoolExecutor(8) as pool:
@@ -431,7 +433,8 @@ def fetch_mover_news(
                 and not about_another_day(a["title"], date, earlier)
             ])
         market[country] = (
-            select_titles(about, country, date, limit=TITLES_PER_MARKET) if country in MARKET_QUERIES else []
+            select_titles(about, country, date, limit=TITLES_PER_MARKET if judged else 3 * TITLES_PER_MARKET, judged=judged)
+            if country in MARKET_QUERIES else []
         )
         full = [a for a in closing[country] if a["summary"] and _is_close(a, date)]
         market[country] = full[:2] + market[country]

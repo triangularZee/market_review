@@ -1,0 +1,376 @@
+"""What the writer of a structured review is given: a quote table and numbered sources.
+
+Both are made by code and nothing here judges meaning. A source is kept or dropped by its date,
+its outlet, the stock it was searched for and whether it repeats another one. What a source
+says, and whether it explains a move, is for the model (modules/structured.py).
+
+A review is {"title", "date", "sections": [...]}. A section holds one country:
+  quotes   name -> {"change", "kind", "level"}: the only names and changes the review may show
+  alias    other spellings -> name
+  sources  "UT1" -> {"tag", "text", "explains", "about"}
+  before   lines laid out by code (indices, flows, TOP10)
+  leaders  the most traded stocks, to mention when nothing explains a large move
+Everything is plain JSON, so a day can be saved and replayed (main.py --save-dir).
+"""
+
+from __future__ import annotations
+
+import re
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from email.utils import parsedate_to_datetime
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+import requests
+
+from modules import etf_flow, korea, other, quote_check, stock_headlines, telegram_digest, us
+from modules.asia_local_news import LOCAL_SOURCES
+from modules.asia_mover_news import _changes
+from modules.formatting import _format_text_number
+
+KST = ZoneInfo("Asia/Seoul")
+LETTER = {"미국": "U", "한국": "K", "중국": "C", "홍콩": "H", "일본": "J", "대만": "W"}
+CODE = {"미국": {"US"}, "한국": {"KR"}, "중국": {"CN"}, "홍콩": {"HK"}, "일본": {"JP"}, "대만": {"TW"}}
+KIND = {"recap": "마감 정리", "reason": "이유 글", "news": "소식", "event": "소식", "opinion": "의견", "report": "증권사 의견"}
+WHEN = {"overnight": "개장 전", "intraday": "장중", "after_close": "마감 뒤"}
+HEADLINES, PER_OUTLET = 40, 8  # per country
+SECTOR_FUNDS = ("XLK", "XLC", "XLY", "XLP", "XLF", "XLRE.K", "XLV", "XLI", "XLB", "XLU", "XLE")
+SHORT = {"AMD(어드밴스드 마이크로 디바이시스)": "AMD", "제너럴 모터스 컴퍼니": "GM"}  # names too long to print beside a number
+TAIL = re.compile(r" (?:Class [A-C]|컴퍼니|글로벌|홀딩스|그룹|코퍼레이션)$")
+
+
+# ── a section
+def plain(name: str) -> str:
+    return re.sub(r"[\s·.,\-'&()]", "", str(name)).lower()
+
+
+def new_section(country: str, date: str = "") -> dict:
+    return {"country": country, "date": date, "quotes": {}, "alias": {}, "sources": {}, "before": [], "leaders": []}
+
+
+def number(value) -> float | None:
+    found = pd.to_numeric(re.sub(r"[,%+\s▲]", "", str(value)), errors="coerce")
+    return None if pd.isna(found) else float(found)
+
+
+def quote(section: dict, name: str, change, kind: str, level: str = "", also=()) -> str | None:
+    """Add a name with its change; the same thing under another spelling becomes an alias."""
+    full, change = str(name).strip(), number(change)
+    if not plain(full) or change is None:
+        return None
+    name = SHORT.get(full) or (TAIL.sub("", full) if section["country"] == "미국" else full)
+    known = section["alias"].get(plain(name))
+    if not known:
+        section["quotes"][name] = {"change": round(change, 2), "kind": kind, "level": level}
+        known = name
+    for spelling in (name, full, *also):
+        if len(plain(spelling)) >= 2:
+            section["alias"].setdefault(plain(spelling), known)
+    return known
+
+
+def source(section: dict, letter: str, tag: str, text: str, explains: bool = True, about=()) -> None:
+    text = re.sub(r"[ \t]+", " ", str(text)).strip()
+    if text:
+        prefix = LETTER[section["country"]] + letter
+        count = sum(key.startswith(prefix) for key in section["sources"])
+        section["sources"][f"{prefix}{count + 1}"] = {
+            "tag": tag, "text": text, "explains": explains, "about": [name for name in about if name],
+        }
+
+
+def show(name: str, section: dict) -> str:
+    change = section["quotes"][name]["change"]
+    return f"{name}({change:+.2f}%)" if change else f"{name}(0.00%)"
+
+
+# ── sources
+def _clock(article: dict) -> str:
+    try:
+        return f"{parsedate_to_datetime(article['date']).astimezone(KST):%H:%M}"
+    except (KeyError, TypeError, ValueError):
+        return ""
+
+
+def headlines(section: dict, articles: list[dict], outlets, date: str, about=()) -> None:
+    """Same day, a listed outlet, not a repeat."""
+    kept, per = [], {}
+    for article in articles:
+        name = re.sub(r"\.com$", "", str(article.get("source", "")).strip())
+        title = str(article.get("title", "")).strip().removesuffix(f" - {article.get('source', '')}").strip()
+        outlet = next((o for o in outlets if o.casefold() in name.casefold()), None) if outlets else name
+        if not title or not outlet or article.get("published_date") != date or per.get(outlet, 0) >= PER_OUTLET:
+            continue
+        if len(kept) >= HEADLINES or stock_headlines.repeats(title, kept):
+            continue
+        kept.append(title)
+        per[outlet] = per.get(outlet, 0) + 1
+        summary = str(article.get("summary", "")).strip()
+        source(section, "N", " ".join(x for x in ("기사", name, _clock(article)) if x),
+               title + (f" — {summary}" if summary else ""), about=about)
+
+
+def telegram(section: dict, doc: dict | None) -> None:
+    """Posts picked for this country. Files from before the AI selection keep China and Taiwan apart."""
+    old = {"중국": "china", "홍콩": "china", "대만": "taiwan"}.get(section["country"])
+    items = list((doc or {}).get(old) or []) if old else []
+    for item in (doc or {}).get("items") or []:
+        market = item.get("market")
+        if market in CODE[section["country"]] or (not market and section["country"] in {"미국", "한국"}):
+            items.append(item)
+    for item in sorted(items, key=lambda x: x.get("kind") != "recap"):
+        kind = KIND.get(item.get("type"), "") or KIND.get(item.get("kind"), "소식")
+        recap = item.get("kind") == "recap"
+        seen = str(item.get("first_seen", ""))
+        at = seen[11:16] if seen[:10] == section["date"] else f"{seen[5:10].replace('-', '/')} {seen[11:16]}"
+        tag = f"{kind} {WHEN.get(item.get('segment'), '')} {at}".strip()
+        # The text is an extract; these names stand in the whole post (checked where it was picked).
+        about = [] if recap else [x["name"] for x in [*(item.get("tickers") or []), *(item.get("moves") or [])]]
+        source(section, "T", tag, item.get("text_internal", ""), explains=recap or bool(item.get("usable_as_cause")), about=about)
+
+
+def filings(section: dict, doc: dict | None) -> None:
+    for item in (doc or {}).get("filings") or []:
+        when = item.get("segment")
+        source(section, "F", f"회사 공시 {WHEN.get(when, '')}", f"{item.get('name')}: {item.get('text')}",
+               explains=when != "after_close", about=[item.get("name")])
+
+
+def named_in(section: dict) -> list[tuple[str, float | None]]:
+    """[(name as written, change as written)] for stocks the Telegram posts name beside a change."""
+    found = {}
+    for key, item in section["sources"].items():
+        if key[1] == "T":
+            for match in quote_check.NAMED.finditer(item["text"]):
+                found.setdefault(match[1].strip(), float(match[2]))
+    return list(found.items())
+
+
+# ── Korea
+def _domestic_code(name: str) -> tuple[str, str] | None:
+    try:
+        response = requests.get(quote_check.SEARCH, params={"q": name, "target": "stock"}, headers=quote_check.HEADERS, timeout=8)
+        response.raise_for_status()
+        for item in response.json().get("items", []):
+            if item.get("nationCode") == "KOR" and plain(item.get("name")) == plain(name):
+                return item["name"], item["code"]
+    except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return None
+
+
+def korea_section(data: dict, doc: dict | None, date: str) -> dict:
+    section = new_section("한국", date)
+    indices = []
+    for _, row in _rows(data.get("global_indicators")):
+        name, level = str(row.get("종목명", "")).strip(), _format_text_number(row.get("현재가", ""), 2)
+        if row.get("분류") == "국내지수":
+            if quote(section, name, row.get("등락률(%)"), "지수", level):
+                indices.append(f"• {name} {level} ({section['quotes'][name]['change']:+.2f}%)")
+        elif name == "미국 USD":
+            if quote(section, "원/달러 환율", row.get("등락률(%)"), "환율·상품", level, also=("원달러 환율", "달러/원 환율")):
+                indices.append(f"• 원/달러 환율 {level} ({section['quotes']['원/달러 환율']['change']:+.2f}%)")
+        elif "고시" in name:
+            indices.append(f"• 원/달러 환율(고시) {level}원")
+    investor = data.get("investor") or {}
+    flows = [f"• {line[2:]}" for line in korea._latest_market_flow(investor) if line.startswith("- ") and "데이터 없음" not in line]
+    program = [f"- {line[2:].replace(' 프로그램:', '')}" for line in korea._latest_program_flow(investor) if line.startswith("- ")]
+    if program:
+        flows += ["• 프로그램:", *program]
+    for line in korea._top5_by_investor(investor):
+        if line.startswith("- "):
+            flows.append("• 국내 통합 " + re.sub(r", [+-]?\d+(?:\.\d+)?%\)", ")", line[2:]))
+    section["before"] = ["주요 지수:", *indices] + (["", "수급", *flows] if flows else [])
+
+    codes = {}
+    for key, frame in investor.items():
+        if key.startswith("0795_"):
+            for _, row in _rows(frame):
+                if quote(section, row.get("종목명", ""), row.get("등락률"), "종목"):
+                    codes[plain(row["종목명"])] = str(row.get("종목코드", ""))
+    telegram(section, doc)
+    filings(section, doc)
+    wanted = {item["name"]: item["code"] for item in (doc or {}).get("filings") or []}
+    for item in (doc or {}).get("items") or []:
+        wanted.update({t["name"]: t["code"] for t in item.get("tickers") or []})
+        wanted.update(item.get("priced") or {})
+    spoken = {name: quote_check._names(name) for name, _ in named_in(section)}
+    for item in (doc or {}).get("items") or []:
+        if item.get("market") == "KR":
+            spoken.update({move["name"]: [move["name"]] for move in item.get("moves") or []})
+    with ThreadPoolExecutor(6) as pool:
+        tries = [n for names in spoken.values() for n in names if n not in wanted and plain(n) not in section["alias"]]
+        looked = dict(zip(tries, pool.map(_domestic_code, tries)))
+    also = {}
+    for names in spoken.values():
+        written = next((n for n in names if looked.get(n)), None)  # "TIGER 반도체" before "반도체"
+        if written:
+            listed, code = looked[written]
+            wanted.setdefault(listed, code)
+            also.setdefault(listed, []).append(written)
+    changes = telegram_digest.fetch_changes(sorted(set(wanted.values())), date.replace("-", ""))
+    for name, code in wanted.items():
+        quote(section, name, changes.get(code), "종목", also=also.get(name, ()))
+    section["leaders"] = [name for name, q in section["quotes"].items() if q["kind"] == "종목" and not name.startswith("TIGER")]
+    headlines(section, [a for articles in (data.get("headlines") or {}).values() for a in articles], korea.KOREA_PREFERRED_SOURCES, date)
+    movers = {n: {"english": n, "code": "", "change": q["change"]} for n in section["leaders"] if abs((q := section["quotes"][n])["change"]) >= 2}
+    for name, articles in stock_headlines.fetch(movers, date, "한국").items():
+        for article in articles:
+            source(section, "S", f"종목 기사 {article['source']} {article['at']}", article["title"], about=[name])
+    return section
+
+
+# ── United States
+def _rows(frame):
+    return frame.iterrows() if isinstance(frame, pd.DataFrame) and not frame.empty else ()
+
+
+def _ranked(frame, count: int) -> list:
+    rows = [(number(row.get("거래대금")) or 0.0, i, row) for i, row in _rows(frame)]
+    return [row for _, _, row in sorted(rows, key=lambda x: -x[0])[:count]]
+
+
+def us_section(data: dict, doc: dict | None, date: str, quotes=None) -> dict:
+    section, quotes = new_section("미국", date), quotes or quote_check.Quotes(date.replace("-", ""))
+    indices = []
+    for _, row in _rows(data.get("global_indicators")):
+        name, level, kind = str(row.get("종목명", "")).strip(), _format_text_number(row.get("현재가", ""), 2), str(row.get("분류", ""))
+        main = "미국" in kind or "VIX" in name
+        if main or kind in {"환율", "금속", "에너지"} and "USD" not in name and "KRW" not in name:
+            if quote(section, name, row.get("등락률(%)"), "지수" if main else "환율·상품", level) and main:
+                indices.append(f"• {name} {section['quotes'][name]['change']:+.2f}%({level})")
+    for name, also in (("필라델피아 반도체지수", ("필라델피아 반도체", "SOX")), ("러셀2000", ("러셀 2000 지수",))):
+        change = quotes.index(plain(name).replace("지수", ""))
+        if quote(section, name, change, "지수", also=also):
+            indices.append(f"• {name} {change:+.2f}%")
+    section["before"] = ["주요 지수:", *indices]
+
+    funds = {fund.code: fund for fund in data.get("etf_funds") or []}
+    for code, fund in funds.items():
+        kind = "업종" if code in SECTOR_FUNDS else "ETF"
+        quote(section, f"{fund.name} {kind}", fund.change, kind, also=(fund.symbol,))
+    sectors = sorted((funds[c] for c in SECTOR_FUNDS if c in funds), key=lambda f: -f.change)
+    if len(sectors) >= 9:
+        say = lambda items: ", ".join(f"{f.name}({etf_flow._percent(f.change)})" for f in items)
+        up, down = [f for f in sectors if f.change > 0], [f for f in sectors if f.change < 0]
+        section["before"] += ["", f"상승/하락 업종 (업종 ETF {len(sectors)}개 가운데 상승 {len(up)})"]
+        section["before"] += [f"• 상승: {say(up[:4])}"] * bool(up) + [f"• 하락: {say(down[::-1][:4])}"] * bool(down)
+
+    movers, tops = {}, []
+    for label, key in (("NASDAQ", "stock_nasdaq"), ("NYSE", "stock_nyse")):
+        top = _ranked(data.get(key), 100)
+        names = [quote(section, r.get("종목명", ""), r.get("등락률"), "종목", also=(r.get("영문명", ""), r.get("심볼", ""))) for r in top]
+        shown = [n for n in names if n][:10]
+        section["leaders"] += shown
+        tops += [f"{label} 거래대금 TOP10: " + ", ".join(show(n, section) for n in shown)] if shown else []
+        for rank, (name, row) in enumerate(zip(names, top)):
+            change = section["quotes"][name]["change"] if name else 0
+            if name and (rank < 12 and abs(change) >= 1 or rank < 60 and abs(change) >= 3):
+                movers.setdefault(name, {"english": str(row.get("영문명", "")), "code": str(row.get("심볼", "")), "change": change})
+    section["before"] += ["", *tops] if tops else []
+    if data.get("etf_flow"):
+        section["before"] += ["", data["etf_flow"]]
+
+    telegram(section, doc)
+    _look_up(section, doc, quotes)
+    headlines(section, [a for articles in (data.get("headlines") or {}).values() for a in articles], us.US_PREFERRED_SOURCES, date)
+    for name, articles in stock_headlines.fetch(movers, date).items():
+        for article in articles:
+            source(section, "S", f"종목 기사 {article['source']} {article['at']}", article["title"], about=[name])
+    return section
+
+
+def _look_up(section: dict, doc: dict | None, quotes) -> None:
+    """Quotes for the stocks that the posts name and the most-traded lists do not have."""
+    spoken = {name: (quote_check._names(name), said) for name, said in named_in(section)}
+    for item in (doc or {}).get("items") or []:
+        for move in item.get("moves") or []:
+            spoken.setdefault(move["name"], ([move["ticker"], move["name"]] if move["ticker"] else [move["name"]], None))
+    left = {name: tries for name, tries in spoken.items() if not any(plain(n) in section["alias"] for n in tries[0])}
+    with ThreadPoolExecutor(6) as pool:
+        list(pool.map(lambda tries: [quotes.stock(n) for n in tries[0]], left.values()))
+    for names, said in left.values():
+        for name in names:
+            found = quotes.stock(name)
+            if found and (found[2] or said is not None and abs(found[1] - said) <= quote_check.CLOSE):
+                quote(section, found[0], found[1], "종목", also=(name,))
+                break
+
+
+# ── Asia
+def asia_section(country: str, data: dict, doc: dict | None, date: str) -> dict:
+    section, display = new_section(country, date), other._display_name
+    indicators, frames = data.get("global_indicators"), {m: (data.get("markets") or {}).get(m) for m in other.COUNTRY_MARKETS[country]}
+    taiex = next((frame.attrs["taiex"] for frame in frames.values() if isinstance(frame, pd.DataFrame) and frame.attrs.get("taiex")), None)
+    if country == "대만" and taiex:
+        quote(section, "TAIEX", taiex.get("change_pct"), "지수", other._format_level(taiex.get("value", "")), also=("가권지수", "加權指數"))
+    for _, row in _rows(indicators):
+        name = str(row.get("종목명", "")).strip()
+        if any(word in name or word in str(row.get("코드", "")) for word in other.COUNTRY_INDEX_KEYWORDS.get(country, [])):
+            quote(section, name, row.get("등락률(%)"), "지수", _format_text_number(row.get("현재가", ""), 2))
+    section["before"] = ["주요 지수:"] + [
+        f"• {name} {q['change']:+.2f}%({q['level']})" for name, q in section["quotes"].items() if q["kind"] == "지수"
+    ]
+    tops = []
+    for market, frame in frames.items():
+        if not isinstance(frame, pd.DataFrame) or frame.empty:
+            continue
+        for name, change in (frame.attrs.get("sectors") or []):
+            quote(section, f"{name} 업종", change, "업종", also=(name,))
+        column = next((c for c in ("거래대금", "거래대금(TWD)") if c in frame.columns), None)
+        table = frame.assign(_change=_changes(frame))
+        if column:
+            table = table.assign(_value=table[column].map(lambda v: number(v) or 0.0)).sort_values("_value", ascending=False, kind="stable")
+        names = [
+            quote(section, display(row["종목명"]), row["_change"], "종목", also=(row["종목명"], row.get("영문명", "")))
+            for _, row in table.head(100).iterrows()
+        ]
+        shown = [n for n in names if n][: other.TOP_COUNT]
+        section["leaders"] += shown
+        label = {"상해(후강통)": "상해 ", "심천(선강통)": "심천 "}.get(market, "")
+        if shown:
+            tops.append(f"{label}거래대금 TOP{other.TOP_COUNT}: " + ", ".join(show(n, section) for n in shown))
+        flows = frame.attrs.get("flows") or {}
+        if flows:
+            source(section, "X", "거래소 집계", "순매수(억 대만달러): " + ", ".join(f"{k} {v:+,.1f}" for k, v in flows.items()))
+    section["before"] += ["", *tops] if tops else []
+
+    telegram(section, doc)
+    news, local = data.get("news") or {}, ((data.get("news") or {}).get("local") or {}).get(country) or {}
+    english = [a for topic in other.COUNTRY_NEWS.get(country, []) for a in (news.get("topics") or {}).get(topic) or []]
+    headlines(section, english, other.COUNTRY_PREFERRED_SOURCES.get(country, []), date)
+    headlines(section, [a for articles in local.values() for a in articles], LOCAL_SOURCES.get(country, ()), date)
+    movers = (data.get("movers") or {}).get(country) or {}
+    for article in movers.get("market") or []:
+        source(section, "M", f"현지 기사 {article['source']}", article["title"] + (f" — {article['summary']}" if article.get("summary") else ""))
+    for mover in movers.get("movers") or []:
+        name = quote(section, display(mover["name"]), mover["change"], "종목", also=mover.get("names") or ())
+        for article in mover.get("articles") or []:
+            source(section, "S", f"종목 기사 {article['source']}", article["title"] + (f" — {article['summary']}" if article.get("summary") else ""), about=[name])
+    return section
+
+
+# ── a whole message
+def day_of(region: str, report_date: str | None) -> str:
+    return f"{datetime.strptime(telegram_digest.digest_date('us' if region == 'us' else 'kr', report_date), '%Y%m%d'):%Y-%m-%d}"
+
+
+def prepare(region: str, report_date: str | None = None, digests: dict | None = None, closed: set[str] = frozenset(), include_krx: bool = True) -> list[dict]:
+    """One entry per message. Data is collected as for the usual review, headlines unjudged."""
+    from naver_scraper import fetch_global_indicators
+
+    digests, date = digests or {}, day_of(region, report_date)
+    title = f"{datetime.strptime(date, '%Y-%m-%d'):%y.%m.%d}"
+    if region == "us":
+        return [{"title": f"{title} 미국 마감시황", "date": date, "sections": [us_section(us.collect(True, None, report_date, judged=False), digests.get("us"), date)]}]
+    if region == "korea":
+        data = korea.collect(include_krx, True, None, report_date)
+        return [{"title": f"{title} 한국 마감시황", "date": date, "sections": [korea_section(data, digests.get("kr"), date)]}]
+    data = other.collect(True, fetch_global_indicators(), report_date, judged=False)
+    groups = [[c for c in group if c not in closed] for group in other.REPORT_GROUPS]
+    return [
+        {"title": f"{title} {'·'.join(countries)} 마감시황", "date": date,
+         "sections": [asia_section(c, data, digests.get("kr"), date) for c in countries]}
+        for countries in filter(None, groups)
+    ]

@@ -351,6 +351,7 @@ def collect(
 
             data["market_date"] = _korea_market_date(report_date, data["investor"])
             raw_news = collect_all_news(data["market_date"])
+            data["headlines"] = raw_news.get("topics") or {}  # unjudged, for the structured review
             selected = {}
             seen = set()
             remaining = 14

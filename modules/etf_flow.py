@@ -250,10 +250,13 @@ def table(funds: list[Fund], short: bool = False) -> str:
     return "\n".join(lines)
 
 
-def build(date: str) -> str:
-    """The table for a session, or '' - the review goes out either way."""
+def build(date: str, keep: list | None = None) -> str:
+    """The table for a session, or '' - the review goes out either way. keep receives the funds."""
     try:
-        return table(*collect(date))
+        funds, short = collect(date)
+        if keep is not None:
+            keep.extend(funds)
+        return table(funds, short)
     except Exception as exc:  # noqa: BLE001
         print(f"[ETF] 건너뜀: {type(exc).__name__}: {exc}")
         return ""

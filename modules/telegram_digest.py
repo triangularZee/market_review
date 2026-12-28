@@ -70,8 +70,8 @@ def digest_date(market: str, report_date: str | None = None) -> str:
 
 
 def _variant(market: str) -> str:
-    """DIGEST_VARIANT=ai reads digest_us_ai_<date>.json, the US digest whose posts a model picked."""
-    return os.environ.get("DIGEST_VARIANT", "").strip() if market == "us" else ""
+    """DIGEST_VARIANT=ai reads digest_us_ai_<date>.json and digest_kr_ai_<date>.json, whose posts a model picked."""
+    return os.environ.get("DIGEST_VARIANT", "").strip()
 
 
 def _read(market: str, date: str, variant: str = "") -> tuple[dict | None, str]:

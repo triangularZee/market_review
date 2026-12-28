@@ -1,0 +1,208 @@
+"""Rules of the structured review, each with what it must stop and what it must let through."""
+
+import contextlib
+import io
+import json
+import unittest
+from unittest.mock import patch
+
+import pandas as pd
+
+import gemini_reporter
+from modules import material, stock_headlines, structured
+
+NOTE = (
+    "12/24 특징 종목: 일라이릴리(+1.55%)는 UBS가 2027년 최선호주로 제시하자 비만치료제 성장 기대에 상승. " + "그 밖의 이야기. " * 60
+    + "마이크론(-1.41%)은 트럼프 대통령이 대중국 반도체 수출통제 법안에 서명하겠다고 밝혀 하락. 오라클(+1.88%)은 거래대금 12억 달러를 기록"
+)
+
+
+def review():
+    section = material.new_section("미국", "2026-12-24")
+    for name, change, kind, also in (
+        ("나스닥 종합", 0.63, "지수", ("나스닥",)), ("일라이 릴리", 1.55, "종목", ("일라이릴리", "Eli Lilly")),
+        ("마이크론 테크놀로지", -1.41, "종목", ("마이크론",)), ("오라클", 1.88, "종목", ()), ("엔비디아", 0.72, "종목", ()), ("비자", 1.51, "종목", ("Visa",)),
+        ("스트래티지", 7.31, "종목", ()), ("블룸 에너지", -2.34, "종목", ()),
+    ):
+        material.quote(section, name, change, kind, "25,187.15" if kind == "지수" else "", also=also)
+    material.source(section, "T", "마감 정리 마감 뒤 06:26", NOTE)
+    material.source(section, "T", "소식 마감 뒤 06:50", "엔비디아와 오라클 신제품 공개", explains=False)
+    material.source(section, "S", "종목 기사 Reuters 03:10", "Visa gains as holiday spending tops forecasts", about=["비자"])
+    section["before"] = ["주요 지수:", "• 나스닥 종합 +0.63%(25,187.15)", "", "NASDAQ 거래대금 TOP10: 엔비디아(+0.72%)"]
+    section["leaders"] = ["엔비디아", "블룸 에너지", "일라이 릴리"]
+    return {"title": "26.12.24 미국 마감시황", "date": "2026-12-24", "sections": [section]}
+
+
+def reason(names, direction, text, *sources):
+    return {"names": names, "direction": direction, "reason": text, "sources": list(sources)}
+
+
+def answer(**parts):
+    empty = {"country": "미국", "summary": [], "flow": [], "reasons": [], "sectors": [], "figures": []}
+    return {"sections": [{**empty, **parts}]}
+
+
+class CheckTest(unittest.TestCase):
+    def left(self, **parts):
+        kept, out = structured.verify(answer(**parts), review())
+        return kept[0], [item["why"] for item in out]
+
+    def test_a_reason_the_source_gives_for_that_stock_is_kept(self):
+        kept, out = self.left(reasons=[
+            reason(["일라이릴리"], "up", "UBS의 2027년 최선호주 제시와 비만치료제 성장 기대", "UT1"),
+            reason(["마이크론"], "down", "대중국 반도체 수출통제 법안 서명 예고에", "UT1"),
+            reason(["Visa"], "up", "연말 소비 호조", "US1"),
+        ])
+        self.assertEqual(out, [])
+        self.assertEqual([r["names"] for r in kept["reasons"]], [["일라이 릴리"], ["마이크론 테크놀로지"], ["비자"]])
+        self.assertEqual(kept["reasons"][1]["reason"], "대중국 반도체 수출통제 법안 서명 예고")
+
+    def test_what_each_rule_stops(self):
+        stopped = {
+            "시세표에 없는 이름": reason(["테슬라"], "up", "비만치료제 성장 기대", "UT1"),
+            "방향이 시세와 다름 +1.55%": reason(["일라이 릴리"], "down", "비만치료제 성장 기대", "UT1"),
+            "1% 미만 +0.72%": reason(["엔비디아"], "up", "신제품 공개", "UT1"),
+            "재료 번호가 없음": reason(["오라클"], "up", "비만치료제 성장 기대", "UT9"),
+            "이유로 쓸 수 없는 재료": reason(["오라클"], "up", "신제품 공개", "UT2"),
+            "재료에 없는 숫자 30": reason(["일라이 릴리"], "up", "UBS의 목표가 30% 상향", "UT1"),
+            "재료가 그 종목을 말하지 않음": reason(["스트래티지"], "up", "비만치료제 성장 기대", "UT1"),
+            "이유가 재료의 그 종목 자리에 없음": reason(["일라이 릴리"], "up", "수출통제 법안 서명 예고", "UT1"),
+        }
+        for why, item in stopped.items():
+            kept, out = self.left(reasons=[item])
+            self.assertEqual((kept["reasons"], out), ([], [why]))
+
+    def test_one_small_mover_does_not_cost_the_others_their_reason(self):
+        """The old pattern took the reason from '엔비디아(+2.50%)와 브로드컴(+0.32%)은 …' as a whole."""
+        kept, out = self.left(reasons=[reason(["엔비디아", "비자"], "up", "연말 소비 호조", "US1")])
+        self.assertEqual((kept["reasons"][0]["names"], out), (["비자"], ["1% 미만 +0.72%"]))
+
+    def test_two_headlines_may_share_the_work(self):
+        """'삼전닉스' names neither stock; the other headline does."""
+        section = material.new_section("한국", "2026-12-28")
+        for name in ("삼성전자", "SK하이닉스", "안랩"):
+            material.quote(section, name, -3.0, "종목")
+        material.source(section, "N", "기사 한국경제 15:54", "美 반도체 규제 강화 우려에 코스피 2%↓…삼전닉스 동반 하락")
+        material.source(section, "N", "기사 뉴스핌 15:59", "코스피, 삼성전자·SK하이닉스 약세에 2% 하락")
+        material.source(section, "T", "소식 장중 10:01", "중국이 태양광 생산능력 규제를 추진한다", about=["안랩"])
+        check, why = structured.Check(section, "2026-12-28"), "미국의 반도체 규제 강화 우려"
+        self.assertEqual(check.reason(reason(["삼성전자", "SK하이닉스"], "down", why, "KN1", "KN2"))["names"], ["삼성전자", "SK하이닉스"])
+        self.assertIsNone(check.says_so("안랩", "태양광 생산능력 규제", ["KT1"]))
+        self.assertEqual(check.says_so("안랩", why, ["KN1", "KN2"]), "재료가 그 종목을 말하지 않음")
+
+    def test_a_stock_is_explained_once(self):
+        kept, out = self.left(reasons=[reason(["비자"], "up", "연말 소비 호조", "US1"), reason(["비자"], "up", "소비 지출 증가", "US1")])
+        self.assertEqual((len(kept["reasons"]), out), (1, ["이미 쓴 종목"]))
+
+    def line(self, text, up=(), down=(), sources=("UT1",)):
+        kept, out = self.left(flow=[{"text": text, "up": list(up), "down": list(down), "sources": list(sources)}])
+        return bool(kept["flow"]), out
+
+    def test_sentences(self):
+        self.assertEqual(self.line("{나스닥 종합} 상승 마감, {마이크론}은 하락", ["나스닥 종합"], ["마이크론"]), (True, []))
+        self.assertEqual(self.line("오라클 거래대금 12억 달러 기록"), (True, []))
+        self.assertEqual(self.line("오라클 거래대금 13억 달러 기록"), (False, ["재료에 없는 숫자 13"]))
+        self.assertEqual(self.line("{나스닥 종합} 0.9% 상승", ["나스닥 종합"]), (False, ["재료에 없는 숫자 0.9"]))
+        self.assertEqual(self.line("{테슬라} 상승"), (False, ["시세표에 없는 이름 테슬라"]))
+        self.assertEqual(self.line("{나스닥 종합} 하락", down=["나스닥 종합"]), (False, ["방향이 시세와 다름 나스닥 종합(+0.63%)"]))
+        self.assertEqual(self.line("소프트웨어 강세", sources=()), (False, ["재료 번호가 없음"]))
+
+    def test_figures_must_be_in_the_source(self):
+        section = material.new_section("홍콩", "2026-12-28")
+        material.quote(section, "항셍", -1.38, "지수", "22,383.55")
+        material.source(section, "M", "현지 기사 中金在线", "港股收评：恒科指大跌3.48%！南向資金淨賣出4.03億元")
+        check = structured.Check(section, "2026-12-28")
+        self.assertEqual(check.figure({"label": "항셍테크", "value": "-3.48%", "sources": ["HM1"]})["value"], "-3.48%")
+        self.assertTrue(check.figure({"label": "본토 자금", "value": "-4.03억 홍콩달러", "sources": ["HM1"]}))
+        self.assertIsNone(check.figure({"label": "항셍테크", "value": "-3.84%", "sources": ["HM1"]}))
+        self.assertIsNone(check.figure({"label": "항셍", "value": "-3.48%", "sources": ["HM1"]}))
+        self.assertEqual([x["why"] for x in check.out], ["재료에 없는 숫자 3.84"])
+
+
+class RenderTest(unittest.TestCase):
+    def test_code_writes_the_numbers_and_the_layout(self):
+        said = answer(
+            summary=[{"text": "무역휴전 기대에 {나스닥} 상승 마감.", "up": ["나스닥"], "down": [], "sources": []}],
+            flow=[{"text": "{나스닥 종합}은 상승, 장 후반 {마이크론} 등 반도체는 하락", "up": ["나스닥"], "down": ["마이크론"], "sources": ["UT1"]}],
+            reasons=[reason(["비자"], "up", "연말 소비 호조", "US1")], sectors=[{"name": "반도체 업종", "direction": "down", "sources": ["UT1"]}],
+        )
+        with contextlib.redirect_stdout(io.StringIO()):
+            text, _, out, measures = structured.write(review(), said)
+        self.assertEqual(out, [])
+        self.assertEqual(text, "\n".join([
+            "26.12.24 미국 마감시황", "", "<한 줄 평>", "- 무역휴전 기대에 나스닥 종합(+0.63%) 상승 마감", "",
+            "주요 지수:", "• 나스닥 종합 +0.63%(25,187.15)", "", "NASDAQ 거래대금 TOP10: 엔비디아(+0.72%)", "", "Daily Review",
+            "• 나스닥 종합(+0.63%)은 상승, 장 후반 마이크론 테크놀로지(-1.41%) 등 반도체는 하락", "• 연말 소비 호조에 비자(+1.51%) 상승",
+            "• 그 밖의 업종: 반도체 약세", "• 그 밖의 큰 움직임: 블룸 에너지(-2.34%) 하락",
+        ]))
+        self.assertEqual((measures["explained"], measures["cited"]["종목 기사"]), (1, 1))
+
+    def test_nothing_left_is_not_a_review(self):
+        with self.assertRaises(ValueError), contextlib.redirect_stdout(io.StringIO()):
+            structured.write(review(), answer(reasons=[reason(["테슬라"], "up", "성장 기대", "UT1")]))
+
+    def test_a_saved_day_can_be_replayed(self):
+        saved = json.loads(json.dumps(review(), ensure_ascii=False))
+        self.assertEqual(saved, review())
+        self.assertIn("UT2 [소식 마감 뒤 06:50·이유 아님] 엔비디아와", structured.prompt(saved))
+        self.assertIn("{나스닥 종합}처럼", structured.prompt(saved))
+
+
+class MaterialTest(unittest.TestCase):
+    def test_one_stock_has_one_name(self):
+        section = material.new_section("미국")
+        self.assertEqual(material.quote(section, "AMD(어드밴스드 마이크로 디바이시스)", "-1.34", "종목", also=("Advanced Micro Devices, Inc", "AMD")), "AMD")
+        self.assertEqual(material.quote(section, "advanced micro devices inc", 9.9, "종목"), "AMD")
+        self.assertEqual(section["quotes"], {"AMD": {"change": -1.34, "kind": "종목", "level": ""}})
+        self.assertIsNone(material.quote(section, "국제 금", "-", "환율·상품"))
+
+    def test_headlines_are_kept_by_form_only(self):
+        section = material.new_section("한국", "2026-12-28")
+        row = lambda title, source="뉴스핌", day="2026-12-28": {"title": f"{title} - {source}", "source": source, "published_date": day}
+        material.headlines(section, [
+            row("삼성전자, 목표주가 하향에 약세"), row("삼성전자, 목표주가 하향에 약세"), row("어제 이야기", day="2026-12-27"), row("모르는 매체", "어떤블로그"),
+        ], ["뉴스핌"], "2026-12-28")
+        self.assertEqual([s["text"] for s in section["sources"].values()], ["삼성전자, 목표주가 하향에 약세"])
+
+    def test_a_repeat_is_the_same_headline_not_the_same_stocks(self):
+        gives_reason = "[특징주] 美 대중 반도체 수출통제 강화 우려에 삼성전자·SK하이닉스 동반 하락"
+        self.assertFalse(stock_headlines.repeats(gives_reason, ["美 반도체 규제 강화 우려에 코스피 2%↓…삼전닉스 동반 하락"]))
+        self.assertTrue(stock_headlines.repeats(gives_reason, ["美 대중 반도체 수출통제 강화 우려에 삼성전자·SK하이닉스 동반 하락"]))
+
+    def test_etf_name_does_not_answer_to_the_sector(self):
+        doc = {"items": [{"market": "KR", "kind": "recap", "type": "recap", "segment": "after_close", "first_seen": "2026-12-28T16:44:00+09:00",
+                          "text_internal": "반도체 부진에 TIGER 반도체(-3.12%), 삼성전자(-2.50%) 하락", "moves": []}], "filings": []}
+        codes = {"TIGER 반도체": ("TIGER 반도체", "091230"), "삼성전자": ("삼성전자", "005930")}
+        data = {"global_indicators": pd.DataFrame([{"종목명": "코스피", "현재가": "5139.09", "등락률(%)": "-2.05", "분류": "국내지수"}]), "investor": {}}
+        with patch.object(material, "_domestic_code", side_effect=codes.get), \
+                patch.object(material.stock_headlines, "fetch", return_value={}), \
+                patch.object(material.telegram_digest, "fetch_changes", return_value={"091230": "-3.12%", "005930": "-2.72%"}):
+            section = material.korea_section(data, doc, "2026-12-28")
+        self.assertEqual({n: q["change"] for n, q in section["quotes"].items()}, {"코스피": -2.05, "TIGER 반도체": -3.12, "삼성전자": -2.72})
+        self.assertNotIn("반도체", section["alias"])  # and the 15:30 close replaces the note's own number
+        self.assertEqual(section["before"], ["주요 지수:", "• 코스피 5,139.09 (-2.05%)"])
+        self.assertEqual(section["sources"]["KT1"]["tag"], "마감 정리 마감 뒤 16:44")
+
+    def test_company_names_in_headlines(self):
+        self.assertEqual(stock_headlines.spellings("Micron Technology Inc", "MU"), ["Micron Technology", "Micron", "MU"])
+        self.assertEqual(stock_headlines.spellings("Visa Inc Class A", "V"), ["Visa"])
+        self.assertEqual(stock_headlines.spellings("MP Materials Corp", "MP"), ["MP Materials", "MP"])
+        self.assertEqual(stock_headlines.spellings("KH바텍", ""), ["KH바텍"])
+        self.assertTrue(stock_headlines.names_it("SpaceX wins contract", ["Space Exploration", "Space"]))
+        self.assertFalse(stock_headlines.names_it("Aerospace shares gain", ["Space"]))
+        self.assertFalse(stock_headlines.names_it("How it must mumble", ["MU"]))
+
+
+class ModelTest(unittest.TestCase):
+    def test_json_is_asked_for_and_read(self):
+        reply = {"candidates": [{"content": {"parts": [{"thought": True, "text": "생각"}, {"text": '{"sec'}, {"text": 'tions": []}'}]}}]}
+        with patch.object(gemini_reporter, "GEMINI_API_KEY", "x"), patch.object(gemini_reporter, "_request_gemini", return_value=reply) as asked, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(gemini_reporter.generate_json("질문", structured.schema(["미국"])), {"sections": []})
+        config = asked.call_args[0][0]["generationConfig"]
+        self.assertEqual(config["responseMimeType"], "application/json")
+        self.assertIn("maxOutputTokens", config)
+
+
+if __name__ == "__main__":
+    unittest.main()

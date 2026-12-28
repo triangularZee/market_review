@@ -9,6 +9,7 @@ Modules:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from pathlib import Path
 
@@ -106,6 +107,7 @@ def main() -> None:
     parser.add_argument("--no-digest", action="store_true", help="텔레그램 일간 요약을 쓰지 않음")
     parser.add_argument("--wait-digest", metavar="HH:MM", help="일간 요약 파일을 이 시각(KST)까지 기다림")
     parser.add_argument("--save-dir", help="입력 컨텍스트와 결과를 이 폴더에 저장 (비교용)")
+    parser.add_argument("--structured", action="store_true", help="모델은 이유만 JSON 으로 답하고 숫자와 문장은 코드가 만듦")
     args = parser.parse_args()
 
     # Live data is always the latest session, so only a run about today can be checked.
@@ -140,6 +142,15 @@ def main() -> None:
         except Exception as exc:  # noqa: BLE001
             print(f"[대조] 방향 확인 건너뜀: {type(exc).__name__}: {exc}")
 
+    if args.structured:
+        failed = structured_reviews(args, digests, closed, people)
+        if not failed or not args.send_telegram:
+            raise SystemExit(1 if failed else 0)
+        # A review that is due goes out the usual way instead; what was sent is not made again.
+        print(f"[구조화] {', '.join(failed)}: 지금까지의 방식으로 대신함")
+        if args.region == "other":
+            closed = closed | {c for group in other.REPORT_GROUPS for c in group if c not in failed}
+
     if args.region == "other":
         jobs = collect_asia_contexts(not args.no_news, args.report_date, digests, closed)
     else:
@@ -166,6 +177,38 @@ def main() -> None:
             failed = exc
     if failed:
         raise SystemExit(1)
+
+
+def structured_reviews(args, digests: dict, closed: set[str], people: list[tuple[int, str]]) -> list[str]:
+    """Reviews built from structured answers (modules/structured.py). Returns the countries of failed messages."""
+    from modules import material, structured
+
+    failed: list[str] = []
+    for review in material.prepare(args.region, args.report_date, digests, closed, not args.no_krx):
+        countries = [section["country"] for section in review["sections"]]
+        name = f"{review['date'].replace('-', '')}_{'-'.join(countries)}"
+        folder = Path(args.save_dir) if args.save_dir else None
+        if folder:
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / f"{name}_inputs.json").write_text(json.dumps(review, ensure_ascii=False, indent=1), encoding="utf-8")
+        if args.print_context:
+            print(structured.prompt(review))
+            continue
+        try:
+            text, answer, left_out, measures = structured.write(review)
+        except Exception as exc:  # noqa: BLE001  one message failing must not hold back the other
+            print(f"[구조화] {name} 실패: {type(exc).__name__}: {exc}")
+            failed += countries
+            continue
+        text += closed_note(tuple(countries) if args.region == "other" else None, closed)
+        if folder:
+            for part, value in (("answer", answer), ("left_out", left_out), ("measures", measures)):
+                (folder / f"{name}_{part}.json").write_text(json.dumps(value, ensure_ascii=False, indent=1), encoding="utf-8")
+            (folder / f"{name}_report.txt").write_text(text, encoding="utf-8")
+        print("\n" + text + "\n\n[구조화] " + json.dumps(measures, ensure_ascii=False))
+        if args.send_telegram:
+            send(text, label_of(args.region, countries), people)
+    return failed
 
 
 def other_readers() -> list[tuple[int, str]]:
@@ -210,18 +253,25 @@ def publish(
     print("\n" + report)
 
     if args.send_telegram:
-        from telegram_sender import send_telegram
+        send(report, label_of(args.region, countries), people)
 
-        send_telegram(report)
-        print("\n[telegram] sent")
-        group = next((g for g in other.REPORT_GROUPS if countries and set(countries) <= set(g)), None)
-        label = "·".join(group) if group else {"korea": "한국", "us": "미국"}.get(args.region, args.region)
-        record(label, "발송")
-        if people:
-            try:
-                readers.deliver(report, label, people)
-            except Exception as exc:  # noqa: BLE001  the owner has the review; this must not undo that
-                print(f"[전달] 중단: {type(exc).__name__}: {exc}")
+
+def label_of(region: str, countries) -> str:
+    group = next((g for g in other.REPORT_GROUPS if countries and set(countries) <= set(g)), None)
+    return "·".join(group) if group else {"korea": "한국", "us": "미국"}.get(region, region)
+
+
+def send(report: str, label: str, people: list[tuple[int, str]]) -> None:
+    from telegram_sender import send_telegram
+
+    send_telegram(report)
+    print("\n[telegram] sent")
+    record(label, "발송")
+    if people:
+        try:
+            readers.deliver(report, label, people)
+        except Exception as exc:  # noqa: BLE001  the owner has the review; this must not undo that
+            print(f"[전달] 중단: {type(exc).__name__}: {exc}")
 
 
 if __name__ == "__main__":

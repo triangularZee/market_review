@@ -421,7 +421,9 @@ def collect(
     include_news: bool = True,
     global_indicators: pd.DataFrame | None = None,
     report_date: str | None = None,
+    judged: bool = True,
 ) -> dict:
+    """judged=False keeps the stock headlines that a word list would have dropped."""
     markets = fetch_all_global_markets()
     market_date = _asia_market_date(markets, report_date)
     data = {
@@ -440,7 +442,7 @@ def collect(
         try:
             data["movers"] = fetch_mover_news(
                 markets, COUNTRY_MARKETS, _normalize_report_date(report_date),
-                _china_moves(data["global_indicators"]),
+                _china_moves(data["global_indicators"]), **({} if judged else {"judged": False}),
             )
         except Exception as exc:  # a bonus as well: the review still goes out without it
             print(f"[other] mover news unavailable: {exc}")
