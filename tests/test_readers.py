@@ -12,7 +12,7 @@ import requests
 import check_sent
 import main
 import readers
-from modules import asia_local_news
+from modules import asia_local_news, material, structured
 
 NOW = datetime(2026, 12, 29, 18, 11, tzinfo=check_sent.KST)
 OWNER = 900001
@@ -186,6 +186,88 @@ class ReadersTest(unittest.TestCase):
             readers.call("sendMessage", chat_id=A, text="x")
         self.assertNotIn("SECRET", str(caught.exception))
         self.assertTrue(caught.exception.__suppress_context__)
+
+    # --- the structured review
+
+    def run_structured(self, region, broken=(), prepare_fails=False, flags=("--send-telegram", "--send-readers")):
+        """broken: countries whose message the model fails to answer. Returns what was printed and,
+        for every digest that was read, which variant was asked for."""
+        read, groups = [], {"korea": [["한국"]], "us": [["미국"]], "other": [["중국", "홍콩"], ["일본", "대만"]]}[region]
+
+        def review(countries):
+            sections = []
+            for country in countries:
+                section = material.new_section(country, "2026-12-29")
+                material.quote(section, "가나전자", 3.0, "종목")
+                material.source(section, "N", "기사", "가나전자, 신제품 공개에 상승")
+                sections.append(section | {"before": ["주요 지수:", "• 지수 1 (+1.00%)"]})
+            return {"title": f"새 방식 {'·'.join(countries)}", "date": "2026-12-29", "sections": sections}
+
+        def prepare(*_):
+            if prepare_fails:
+                raise requests.ConnectionError("down")
+            return [review(countries) for countries in groups]
+
+        def ask(one):
+            if set(broken) & {s["country"] for s in one["sections"]}:
+                raise RuntimeError("503")
+            because = lambda s: {"names": ["가나전자"], "direction": "up", "reason": "신제품 공개", "stated": True, "sources": list(s["sources"])}
+            return {"sections": [{"country": s["country"], "reasons": [because(s)]} for s in one["sections"]]}
+
+        def load(market, *_):
+            read.append((market, os.environ.get("DIGEST_VARIANT")))
+            return {"market": market, "trade_date": "20261229", "items": []}
+
+        out = io.StringIO()
+        with (
+            patch.dict(os.environ, {"DIGEST_VARIANT": "ai"}),
+            patch("sys.argv", ["main.py", "--region", region, "--structured", *flags]),
+            patch.object(main, "closed_countries", return_value=set()),
+            patch.object(main.telegram_digest, "load", side_effect=load),
+            patch.object(material, "prepare", side_effect=prepare),
+            patch.object(structured, "ask", side_effect=ask),
+            patch.object(main.other, "collect", return_value={"markets": {}, "news": {}}),
+            patch.object(main, "fetch_global_indicators", return_value=None),
+            patch.object(main, "collect_context", return_value="x"),
+            patch.object(main, "generate_report", side_effect=lambda c, r, d=None, countries=None: "옛 방식 " + "·".join(countries or [r])),
+            contextlib.redirect_stdout(out),
+        ):
+            try:
+                main.main()
+            except SystemExit as exc:
+                self.assertFalse(exc.code)
+        return out.getvalue(), read
+
+    def firsts(self, person):
+        return [text.splitlines()[0] for text in self.telegram.texts(person) if "방식" in text.splitlines()[0]]
+
+    def test_structured_reviews_reach_everyone_and_are_recorded(self):
+        self.run_structured("korea")
+        self.run_structured("other")
+        for person in (OWNER, A, B, C):
+            self.assertEqual(self.firsts(person), ["새 방식 한국", "새 방식 중국·홍콩", "새 방식 일본·대만"])
+            whole = [text for text in self.telegram.texts(person) if text.startswith("새 방식")]
+            self.assertEqual(whole, [text for text in self.telegram.texts(OWNER) if text.startswith("새 방식")])
+        self.assertIn("• 신제품 공개에 가나전자(+3.00%) 상승", self.telegram.texts(A)[0])
+        self.assertEqual(check_sent.missing("asia"), [])
+
+    def test_a_failed_one_goes_out_the_usual_way_with_the_usual_digest(self):
+        """The AI selection lists every market together: read the usual way, posts about China and
+        Japan would have become Korean news (12/28: 14 of 18)."""
+        _, read = self.run_structured("other", broken=["대만"])
+        self.assertEqual(self.firsts(A), ["새 방식 중국·홍콩", "옛 방식 일본·대만"])
+        self.assertEqual(read, [("kr", "ai"), ("kr", "")])
+        self.assertEqual(self.firsts(OWNER), self.firsts(A))
+
+    def test_nothing_collected_means_everything_the_usual_way(self):
+        self.run_structured("other", prepare_fails=True)
+        self.run_structured("korea", prepare_fails=True)
+        self.assertEqual(self.firsts(B), ["옛 방식 중국·홍콩", "옛 방식 일본·대만", "옛 방식 korea"])
+
+    def test_structured_sends_nothing_unless_asked(self):
+        self.run_structured("korea", flags=())
+        self.run_structured("korea", flags=("--send-telegram", "--send-readers", "--print-context"))
+        self.assertEqual(self.telegram.chats, {})
 
     # --- Bing
 

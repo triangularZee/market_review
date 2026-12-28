@@ -212,6 +212,19 @@ class MaterialTest(unittest.TestCase):
         self.assertFalse(stock_headlines.repeats(gives_reason, ["美 반도체 규제 강화 우려에 코스피 2%↓…삼전닉스 동반 하락"]))
         self.assertTrue(stock_headlines.repeats(gives_reason, ["美 대중 반도체 수출통제 강화 우려에 삼성전자·SK하이닉스 동반 하락"]))
 
+    def test_copies_and_our_own_marks_do_not_go_out(self):
+        section = material.new_section("한국", "2026-12-28")
+        words = "외국인이 닷새째 순매도를 이어 가는 가운데 연말 배당을 노린 개인 자금이 장 막판에 몰리며 낙폭을 줄임"
+        material.source(section, "T", "마감 정리", f"장중 흐름. {words}. KT10년 만의 최고가. 이하 생략")
+        check = structured.Check(section, "2026-12-28")
+        line = lambda text: check.line("흐름", {"text": text, "up": [], "down": [], "sources": ["KT1"]}, True)
+        self.assertIsNone(line(words))
+        self.assertIsNone(line("연말 배당 수요 유입(KT1)"))
+        self.assertIsNone(line("시세표 기준 업종 차별화"))
+        self.assertEqual([x["why"] for x in check.out], ["원문을 옮겨 적음", "내부 표시가 적힘", "내부 표시가 적힘"])
+        self.assertTrue(line("연말 배당을 노린 개인 자금이 장 막판에 몰리며 낙폭 축소"))  # the same news in our own words
+        self.assertTrue(line("KT10년 만의 최고가"))  # a name that only begins like a mark
+
     def test_korea_has_sectors_and_no_etf(self):
         doc = {"items": [{"market": "KR", "kind": "recap", "type": "recap", "segment": "after_close", "first_seen": "2026-12-28T16:44:00+09:00",
                           "text_internal": "반도체 부진에 TIGER 반도체(-3.12%), 삼성전자(-2.50%) 하락", "moves": []}], "filings": []}

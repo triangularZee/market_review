@@ -14,6 +14,7 @@ numbers and forced reasons. Here a wrong number cannot be written, and each rule
   no source, or one that cannot explain today     left out
   a number that is in none of the cited sources   left out
   the reason is not where the source names it     left out (Korean sources)
+  12 words in a row from a source                 left out
 
   python -m modules.structured --inputs out/x_inputs.json --answer out/x_answer.json   # replay, no model
 """
@@ -36,6 +37,7 @@ SHARED = 0.4  # share of the reason's words found there
 SHORT_TEXT = 200
 LEADING = 3  # ETFs at each end of the day
 HELD, WEIGHT, OTHERS = 0.5, 2.0, 7  # smallest move and weight of a held stock worth naming; reasons outside the leading ETFs
+COPIED = 12  # this many words in a row from a source is a copy, and the brokers' notes may not be passed on
 SAME_LINE = 0.55  # two of our own sentences sharing this much say the same thing
 KINDS = ("지수", "업종", "종목", "ETF", "환율·상품")
 ASIA = {"중국", "홍콩", "일본", "대만"}
@@ -207,6 +209,17 @@ class Check:
         """The Korean review is about companies and sectors, not ETFs (decided 2026-12-28)."""
         return self.section["country"] == "한국" and ("ETF" in text.upper() or any(plain(f) in plain(text) for f in self.section["funds"]))
 
+    def unfit(self, text: str) -> str:
+        """Why a sentence may not go out whatever it says, or ''."""
+        if self.about_funds(text):
+            return "한국은 ETF 를 쓰지 않음"
+        if "시세표" in text or any(re.search(rf"(?<![A-Za-z]){key}(?!\d)", text) for key in self.section["sources"]):
+            return "내부 표시가 적힘"
+        words = lambda body: re.findall(r"[^\s·,.()\[\]{}]+", body)
+        runs = lambda body: {tuple(w[i : i + COPIED]) for w in [words(body)] for i in range(len(w) - COPIED + 1)}
+        mine = runs(text)
+        return "원문을 옮겨 적음" if mine and any(mine & runs(item["text"]) for item in self.section["sources"].values()) else ""
+
     def new_numbers(self, text: str, keys: list[str]) -> set[str]:
         return _numbers(text) - _source_numbers(self.text_of(keys)) - self.given
 
@@ -251,8 +264,8 @@ class Check:
             return None
         if need_source and not keys:
             return self.drop(part, "재료 번호가 없음", text)
-        if self.about_funds(text):
-            return self.drop(part, "한국은 ETF 를 쓰지 않음", text)
+        if why := self.unfit(text):
+            return self.drop(part, why, text)
         for written in re.findall(r"\{([^{}]*)\}", text):
             if not self.name(written):
                 return self.drop(part, f"시세표에 없는 이름 {written}", text)
@@ -278,8 +291,8 @@ class Check:
             return self.drop("이유", "이유로 쓸 수 없는 재료", label)
         if not item.get("stated", True):
             return self.drop("이유", "재료가 주가와 잇지 않은 소식", label)
-        if self.about_funds(label):
-            return self.drop("이유", "한국은 ETF 를 쓰지 않음", label)
+        if why := self.unfit(label):
+            return self.drop("이유", why, label)
         extra = self.new_numbers(reason, keys)
         if not reason or extra:
             return self.drop("이유", f"재료에 없는 숫자 {', '.join(sorted(extra))}" if extra else "이유가 비어 있음", label)

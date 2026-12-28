@@ -128,14 +128,7 @@ def main() -> None:
 
     people = other_readers() if args.send_telegram and args.send_readers else []
 
-    digests = {}
-    if not args.no_digest:
-        for market in ("kr", "us"):
-            if args.region in {"all", "us"} if market == "us" else args.region in {"all", "korea", "other"}:
-                digests[market] = telegram_digest.load(
-                    market, args.report_date, None if {"kr": "한국", "us": "미국"}[market] in closed else args.wait_digest
-                )
-
+    digests = load_digests(args, closed)
     if args.check_quotes and digests.get("us"):
         try:
             digests["us"] = quote_check.drop_reversed(digests["us"], digests["us"]["trade_date"])
@@ -148,6 +141,10 @@ def main() -> None:
             raise SystemExit(1 if failed else 0)
         # A review that is due goes out the usual way instead; what was sent is not made again.
         print(f"[구조화] {', '.join(failed)}: 지금까지의 방식으로 대신함")
+        # That way reads the usual digest: the AI selection keeps all markets in one list, and
+        # the Korean review would take the posts about China and Japan for its own.
+        os.environ["DIGEST_VARIANT"] = ""
+        digests = load_digests(args, closed)
         if args.region == "other":
             closed = closed | {c for group in other.REPORT_GROUPS for c in group if c not in failed}
 
@@ -179,12 +176,27 @@ def main() -> None:
         raise SystemExit(1)
 
 
+def load_digests(args, closed: set[str]) -> dict:
+    if args.no_digest:
+        return {}
+    return {
+        market: telegram_digest.load(market, args.report_date, None if country in closed else args.wait_digest)
+        for market, country, regions in (("kr", "한국", {"all", "korea", "other"}), ("us", "미국", {"all", "us"}))
+        if args.region in regions
+    }
+
+
 def structured_reviews(args, digests: dict, closed: set[str], people: list[tuple[int, str]]) -> list[str]:
     """Reviews built from structured answers (modules/structured.py). Returns the countries of failed messages."""
     from modules import material, structured
 
     failed: list[str] = []
-    for review in material.prepare(args.region, args.report_date, digests, closed, not args.no_krx):
+    try:
+        reviews = material.prepare(args.region, args.report_date, digests, closed, not args.no_krx)
+    except Exception as exc:  # noqa: BLE001  nothing has been sent yet
+        print(f"[구조화] 자료를 모으지 못함: {type(exc).__name__}: {exc}")
+        return {"korea": ["한국"], "us": ["미국"]}.get(args.region) or [c for group in other.REPORT_GROUPS for c in group if c not in closed]
+    for review in reviews:
         countries = [section["country"] for section in review["sections"]]
         name = f"{review['date'].replace('-', '')}_{'-'.join(countries)}"
         folder = Path(args.save_dir) if args.save_dir else None
