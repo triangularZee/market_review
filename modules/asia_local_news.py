@@ -38,8 +38,8 @@ LOCAL_TOPICS = {
 
 # Feeds with a summary: (outlet or None when the feed names it per item, url)
 # Bing's feed says "personal, non-commercial use in an RSS aggregator" only. The owner
-# chose to use it (2026-12-22); LOCAL_NEWS_BING=0 turns it off, which main.py does when
-# sending the review to other people.
+# chose to use it (2026-12-22), also for reviews that other people receive (2026-12-29).
+# LOCAL_NEWS_BING=0 turns it off.
 _BING = "https://www.bing.com/news/search?q={}&format=rss&setmkt={}&qft=sortbydate%3d%221%22"
 SUMMARY_FEEDS = {
     "일본": [(None, _BING.format(quote(q), "ja-JP")) for q in ("日経平均 大引け", "東証大引け 日本株", "日本株 日銀 株価")],

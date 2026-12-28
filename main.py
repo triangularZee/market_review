@@ -214,14 +214,10 @@ def structured_reviews(args, digests: dict, closed: set[str], people: list[tuple
 def other_readers() -> list[tuple[int, str]]:
     """Who else gets this run's reviews. A problem here never stops the owner's own review."""
     try:
-        people = readers.ready()
+        return readers.ready()
     except Exception as exc:  # noqa: BLE001
         print(f"[전달] 수신 목록 확인 실패, 본인에게만 보냄: {type(exc).__name__}: {exc}")
         return []
-    if people:
-        # Bing's feed is for personal use only: off once other people read the review.
-        os.environ.setdefault("LOCAL_NEWS_BING", "0")
-    return people
 
 
 def closed_note(countries: tuple[str, ...] | None, closed: set[str]) -> str:

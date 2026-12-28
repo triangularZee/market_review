@@ -189,19 +189,17 @@ class ReadersTest(unittest.TestCase):
 
     # --- Bing
 
-    def test_bing_is_off_only_when_somebody_else_reads(self):
-        self.telegram.unknown = {A, B, C}
+    def test_bing_stays_on_when_somebody_else_reads(self):
+        """The owner's decision of 2026-12-29; until then it went off by itself."""
         self.run_review()
-        self.telegram.unknown = {A, B}
-        self.run_review()
-        self.assertEqual(self.bing_during_collection, [None, "0"])
+        self.assertEqual(self.bing_during_collection, [None])
         feeds = [url for feeds in asia_local_news.SUMMARY_FEEDS.values() for _, url in feeds]
         self.assertTrue(any("bing.com" in url for url in feeds))
 
     def test_bing_setting_in_env_wins(self):
-        os.environ["LOCAL_NEWS_BING"] = "1"
+        os.environ["LOCAL_NEWS_BING"] = "0"
         self.run_review()
-        self.assertEqual(self.bing_during_collection, ["1"])
+        self.assertEqual(self.bing_during_collection, ["0"])
 
     # --- taking a review back
 

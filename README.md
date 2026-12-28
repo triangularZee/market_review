@@ -44,8 +44,8 @@ primary model returns 404 or keeps failing with 429/5xx errors.
 
 Japan and Taiwan reviews also read local-language headlines
 (`modules/asia_local_news.py`). Japanese article summaries come from Bing News RSS,
-whose terms limit it to personal, non-commercial use. It turns itself off when a run also
-sends to other readers. To turn it off always:
+whose terms limit it to personal, non-commercial use. It is on for every run (the owner's
+choice, 2026-12-29). To turn it off:
 
 ```text
 LOCAL_NEWS_BING=0
