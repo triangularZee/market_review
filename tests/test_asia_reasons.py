@@ -13,6 +13,7 @@ import pandas as pd
 import requests
 
 from modules import asia_reasons as reasons, material, stock_headlines
+from modules.asia_mover_news import pick_movers, select_titles
 
 DAY = "2026-12-28"
 
@@ -161,6 +162,41 @@ class SectionTest(unittest.TestCase):
             for down in ((), ("tpex",), ("openapi.twse", "tpex")):
                 with patch.object(material.requests, "get", side_effect=lambda url, **k: get(url, down)):
                     self.assertEqual(quiet(material.taiwan_names), both, down)
+
+
+class NoiseTest(unittest.TestCase):
+    """What a machine wrote goes, by its form; the same subject written by a newsroom stays."""
+    MADE = (
+        "某某集團(00100)出現大手賣出1.97萬股，成交價$260.0", "某某(02513)股價顯著下跌11.04%，現價港幣$419.0", "《AI》某某出現「杯柄突破」技術圖表形態",
+        "某某(688256.SH)：12月25日获融资买入3.53亿元融资余额125.20亿元", "某某(002212)龙虎榜数据(12-28)", "大宗交易：某某成交257.48万元（12-28）",
+        "今日主力复盘，7.69亿元流入某某", "盤中速報 - 某某(2464)股價拉至漲停", "《電機股》注意股：某某 近5日漲18.64%", "《投信買超7-4》某某(1488)", "3037 某某- 明天準備拉漲停- 股市爆料同學會",
+    )
+    WRITTEN = (
+        "某某午後跌超5% 設備維保限制趨嚴", "某某获机构增持，融资扩产消息推动股价走强", "三大法人買賣超 – 外資買超某某，法人合計買超26.31億元", "資安股漲勢太猛 某某進38檔注意股名單",
+        "某某股價重返5千元 小摩重申目標價", "某某盤中勁揚 打入北美供應鏈",
+    )
+
+    def titles(self, judged):
+        articles = [{"title": t, "source": "某報", "published": at(12, n)} for n, t in enumerate(self.MADE + self.WRITTEN)]
+        with patch("modules.asia_mover_news._now", return_value=at(18, 30)):
+            return [a["title"] for a in select_titles(articles, "대만", DAY, names=["某某"], limit=99, judged=judged)]
+
+    def test_machine_made_pages_are_left_out(self):
+        found = self.titles(judged=False)
+        self.assertEqual([t for t in self.MADE if t in found], [])
+        self.assertEqual([t for t in self.WRITTEN if t not in found], [])
+
+    def test_a_move_under_one_percent_is_not_searched(self):
+        frame = pd.DataFrame([{"종목명": n, "종목코드": n, "등락률": c} for n, c in (("가", 0.0), ("나", -0.99), ("다", 1.0), ("라", 1.9), ("마", -2.1), ("바", 0.5))])
+        self.assertEqual([m["name"] for m in pick_movers(frame, 100, 100, 3, 1.0)], ["다", "마"])
+        self.assertEqual([m["name"] for m in pick_movers(frame, 100, 100, 3)], ["가", "나", "다", "마"])  # the usual review as before
+
+    def test_one_headline_found_for_two_stocks_is_told_once(self):
+        section = material.new_section("대만", DAY)
+        for name in ("가전자", "나전자", "가전자"):
+            material.stock_story(section, "종목 기사 某報", "同一則 新聞！", "", name)
+        material.stock_story(section, "종목 기사 某報", "同一則新聞 續報", "", "다전자")
+        self.assertEqual([(s["text"], s["about"]) for s in section["sources"].values()], [("同一則 新聞！", ["가전자", "나전자"]), ("同一則新聞 續報", ["다전자"])])
 
 
 class HeadlineTest(unittest.TestCase):

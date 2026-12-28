@@ -35,6 +35,7 @@ MOST = {"미국": 18, "한국": 12, "중국": 12, "홍콩": 12, "일본": 12, "�
 NEAR = (120, 420)  # how far around a stock's name a Korean source may give the reason
 SHARED = 0.4  # share of the reason's words found there
 SHORT_TEXT = 200
+LEAST = 2  # lines a country must keep under Daily Review, besides its one-line view, to go out
 LEADING = 3  # ETFs at each end of the day
 HELD, WEIGHT, OTHERS = 0.5, 2.0, 7  # smallest move and weight of a held stock worth naming; reasons outside the leading ETFs
 COPIED = 12  # this many words in a row from a source is a copy, and the brokers' notes may not be passed on
@@ -496,9 +497,10 @@ def write(review: dict, answer: dict | None = None) -> tuple[str, dict, list[dic
     kept, out = verify(answer, review)
     for item in out:
         print(f"[구조화] {item['country']} {item['part']} 뺌 — {item['why']} | {item['what']}")
-    thin = [part["country"] for part in kept if not part["summary"] and not part["flow"] and not part["reasons"]]
+    # Counted after everything unfit is gone: half a review must not go out as a whole one.
+    thin = [part["country"] for part in kept if not part["summary"] or len(part["flow"]) + len(part["reasons"]) < LEAST]
     if thin:
-        raise ValueError(f"쓸 내용이 남지 않음: {', '.join(thin)}")
+        raise ValueError(f"쓸 내용이 모자람: {', '.join(thin)}")
     return render(kept, review), answer, out, measure(kept, out, review)
 
 

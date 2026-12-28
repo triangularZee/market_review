@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-from modules.asia_mover_news import BLOCKED_SOURCES, _search, _this_session
+from modules.asia_mover_news import BLOCKED_SOURCES, MACHINE_MADE, _search, _this_session
 from modules.stock_headlines import repeats
 
 KST = ZoneInfo("Asia/Seoul")
@@ -150,7 +150,7 @@ def moves(country: str, date: str) -> list[dict]:
             title = re.sub(r"(?:_[^_]{1,14})+$|財經新聞.*$|财经新闻.*$|\s*港美股资讯$", "", article["title"]).strip()
             if (
                 not re.search("异动|異動", title) or ("港股" in title) is not (country == "홍콩") or "美股异动" in title
-                or BLOCKED_SOURCES.search(article["source"]) or not _this_session(article, country, date) or repeats(title, kept)
+                or MACHINE_MADE.search(title) or BLOCKED_SOURCES.search(article["source"]) or not _this_session(article, country, date) or repeats(title, kept)
             ):
                 continue
             kept.append(title)

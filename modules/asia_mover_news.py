@@ -61,6 +61,13 @@ INDEX_DOWN = re.compile(r"[收下齐]跌|跌[\d.超逾]|收绿|飘绿|走低|走
 SCAN, BY_TURNOVER, BY_MOVE = 20, 2, 5
 # A short name that is also the start of another company's name.
 LONGER_NAMES = {"南亞": ("南亞科", "南亞電")}
+# Pages a machine fills in from trades and prices: block trades, margin balances, large-order tables,
+# price alerts, rankings, message boards. 28% of what was found on 12/28, and none of it gives a reason.
+MACHINE_MADE = re.compile(
+    r"出現大手[買賣][入出]|股價(?:大幅|顯著)?(?:上升|下跌|波動)[\d.]+[%％]|技術圖表形態"
+    r"|[龙龍]虎榜|[获獲](?:融资|融資)(?:资金)?[买買]入|大宗交易[:：]|主力(?:资金|复盘)|资金流向|专用席位"
+    r"|異動快報|异动快报|盤中速報|注意股[:：]|[買賣]超[\d-]+》|股市爆料同學會|成行注文"
+)
 WIDE_SCAN, WIDE_TURNOVER = 100, 10  # when the reader is a model and not a word list: every large move, and the whole TOP10
 MORE_MOVES = {"홍콩": 8, "대만": 8}
 MIN_MOVE = 2.0
@@ -119,8 +126,9 @@ def _changes(frame: pd.DataFrame) -> pd.Series:
     return difference / previous.where(previous != 0) * 100
 
 
-def pick_movers(frame: pd.DataFrame, by_move: int = BY_MOVE, scan: int = SCAN, by_turnover: int = BY_TURNOVER) -> list[dict]:
-    """The largest by turnover plus the largest moves among the most traded stocks."""
+def pick_movers(frame: pd.DataFrame, by_move: int = BY_MOVE, scan: int = SCAN, by_turnover: int = BY_TURNOVER, least: float = 0.0) -> list[dict]:
+    """The largest by turnover plus the largest moves among the most traded stocks. least: one of the
+    largest that moved less is left out, because a move under 1% is not explained anyway."""
     if not isinstance(frame, pd.DataFrame) or frame.empty or "종목명" not in frame.columns:
         return []
     if not {"등락률", "등락"} & set(frame.columns):
@@ -134,7 +142,7 @@ def pick_movers(frame: pd.DataFrame, by_move: int = BY_MOVE, scan: int = SCAN, b
         )
         if str(name).strip() and pd.notna(change)
     ]
-    chosen = rows[:by_turnover]
+    chosen = [row for row in rows[:by_turnover] if abs(row["change"]) >= least]
     for row in sorted(rows, key=lambda r: abs(r["change"]), reverse=True):
         if len(chosen) >= by_turnover + by_move or abs(row["change"]) < MIN_MOVE:
             break
@@ -319,7 +327,7 @@ def select_titles(
         plain = unicodedata.normalize("NFKC", title)
         if not _this_session(article, country, date):
             continue
-        if judged and NOISE.search(plain) or BLOCKED_SOURCES.search(source):
+        if (NOISE if judged else MACHINE_MADE).search(plain) or BLOCKED_SOURCES.search(source):
             continue
         if names is not None:
             folded = plain.casefold()
@@ -390,7 +398,7 @@ def fetch_mover_news(
     movers = {
         country: [
             m for name in names
-            for m in (pick_movers(markets.get(name), MORE_MOVES.get(country, BY_MOVE)) if judged else pick_movers(markets.get(name), WIDE_SCAN, WIDE_SCAN, WIDE_TURNOVER))
+            for m in (pick_movers(markets.get(name), MORE_MOVES.get(country, BY_MOVE)) if judged else pick_movers(markets.get(name), WIDE_SCAN, WIDE_SCAN, WIDE_TURNOVER, 1.0))
         ]
         for country, names in country_markets.items()
         if country in LOCALE

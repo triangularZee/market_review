@@ -189,8 +189,9 @@ class ReadersTest(unittest.TestCase):
 
     # --- the structured review
 
-    def run_structured(self, region, broken=(), prepare_fails=False, flags=("--send-telegram", "--send-readers")):
-        """broken: countries whose message the model fails to answer. Returns what was printed and,
+    def run_structured(self, region, broken=(), prepare_fails=False, flags=("--send-telegram", "--send-readers"), thin=(), spoiled=""):
+        """broken: countries whose message the model fails to answer. thin: countries where one of two
+        lines is spoiled. Returns what was printed and,
         for every digest that was read, which variant was asked for."""
         read, groups = [], {"korea": [["한국"]], "us": [["미국"]], "other": [["중국", "홍콩"], ["일본", "대만"]]}[region]
 
@@ -212,7 +213,11 @@ class ReadersTest(unittest.TestCase):
             if set(broken) & {s["country"] for s in one["sections"]}:
                 raise RuntimeError("503")
             because = lambda s: {"names": ["가나전자"], "direction": "up", "reason": "신제품 공개", "stated": True, "sources": list(s["sources"])}
-            return {"sections": [{"country": s["country"], "reasons": [because(s)]} for s in one["sections"]]}
+            say = lambda s, text: {"text": text, "up": [], "down": [], "sources": list(s["sources"])}
+            return {"sections": [{
+                "country": s["country"], "summary": [say(s, "신제품 기대에 매수세 유입")], "reasons": [because(s)],
+                "flow": [say(s, spoiled if s["country"] in thin else "전자 업종 강세")],
+            } for s in one["sections"]]}
 
         def load(market, *_):
             read.append((market, os.environ.get("DIGEST_VARIANT")))
@@ -258,6 +263,14 @@ class ReadersTest(unittest.TestCase):
         self.assertEqual(self.firsts(A), ["새 방식 중국·홍콩", "옛 방식 일본·대만"])
         self.assertEqual(read, [("kr", "ai"), ("kr", "")])
         self.assertEqual(self.firsts(OWNER), self.firsts(A))
+
+    def test_too_little_left_after_the_checks_goes_out_the_usual_way(self):
+        """The checks run first and the count comes after them, so an emptied review is never sent."""
+        for spoiled in ("재료 HN1 에 따르면 강세", "시세표 기준 강세"):
+            self.telegram.chats.clear()
+            self.run_structured("other", thin=["홍콩"], spoiled=spoiled)
+            self.assertEqual(self.firsts(A), ["옛 방식 중국·홍콩", "새 방식 일본·대만"][::-1] if self.firsts(A)[0].startswith("새") else ["옛 방식 중국·홍콩", "새 방식 일본·대만"])
+            self.assertEqual(self.firsts(OWNER), self.firsts(A))
 
     def test_nothing_collected_means_everything_the_usual_way(self):
         self.run_structured("other", prepare_fails=True)

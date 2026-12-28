@@ -83,6 +83,24 @@ class DigestTest(unittest.TestCase):
         with patch.object(td.time, "sleep", side_effect=AssertionError("must not wait")):
             self.assertIsNone(td.load("kr", "2026-12-18", wait_until=past))
 
+    def test_a_failed_selection_waits_for_the_usual_file_and_not_for_itself(self):
+        """The AI selection may give up while the usual digest is still being written."""
+        self.write({"schema": 1, "market": "kr", "trade_date": "20261221", "status": "failed", "items": []}, "digest_kr_ai_20261221.json")
+        soon = datetime.now(td.KST) + timedelta(minutes=2)
+        if soon.date() != datetime.now(td.KST).date():
+            self.skipTest("midnight is too near")
+        waits = []
+
+        def sleep(_):
+            waits.append(1)
+            self.assertLessEqual(len(waits), 3)
+            if len(waits) == 3:  # the usual digest arrives, whole, by a rename
+                self.write(digest())
+
+        with patch.dict(os.environ, {"DIGEST_VARIANT": "ai"}), patch.object(td.time, "sleep", side_effect=sleep):
+            doc = self.load(wait_until=soon.strftime("%H:%M"))
+        self.assertEqual((len(waits), doc["status"]), (3, "ok"))
+
     def test_closing_note_is_split_by_country(self):
         korea, china = td.block(digest(), "한국"), td.block(digest(), "중국")
         self.assertIn("현대차(+14.86%)", korea)

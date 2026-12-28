@@ -46,6 +46,11 @@ def answer(**parts):
     return {"sections": [{**empty, **parts}]}
 
 
+def laid_out(whole, said):
+    """The text for an answer that need not be a whole review."""
+    return structured.render(structured.verify(said, whole)[0], whole)
+
+
 class CheckTest(unittest.TestCase):
     def left(self, **parts):
         kept, out = structured.verify(answer(**parts), review())
@@ -167,7 +172,7 @@ class RenderTest(unittest.TestCase):
     def test_an_index_shows_its_change_once_a_stock_every_time(self):
         line = lambda text: {"text": text, "up": [], "down": [], "sources": ["UT1"]}
         with contextlib.redirect_stdout(io.StringIO()):
-            text = structured.write(review(), answer(flow=[line("{나스닥 종합} 상승 출발, {비자} 강세"), line("{나스닥 종합} 상승폭 축소, {비자} 유지")]))[0]
+            text = laid_out(review(), answer(flow=[line("{나스닥 종합} 상승 출발, {비자} 강세"), line("{나스닥 종합} 상승폭 축소, {비자} 유지")]))
         self.assertIn("• 나스닥 종합(+0.63%) 상승 출발, 비자(+1.51%) 강세\n• 나스닥 종합 상승폭 축소, 비자(+1.51%) 유지", text)
 
     def test_the_one_line_view_leaves_the_indices_to_the_list_below(self):
@@ -177,12 +182,22 @@ class RenderTest(unittest.TestCase):
         self.assertNotIn("result", fields["flow"]["items"]["properties"])
         said = {"text": "무역휴전 연장에 매수세 유입, {비자} 등 소비주 강세", "result": "{나스닥 종합} 상승 마감", "up": ["나스닥 종합", "비자"], "down": [], "sources": ["UT1"]}
         with contextlib.redirect_stdout(io.StringIO()):
-            text = structured.write(review(), answer(summary=[said]))[0]
+            text = laid_out(review(), answer(summary=[said]))
         self.assertIn("<한 줄 평>\n- 무역휴전 연장에 매수세 유입, 비자(+1.51%) 등 소비주 강세\n\n주요 지수:", text)
 
-    def test_nothing_left_is_not_a_review(self):
-        with self.assertRaises(ValueError), contextlib.redirect_stdout(io.StringIO()):
-            structured.write(review(), answer(reasons=[reason(["테슬라"], "up", "성장 기대", "UT1")]))
+    def test_too_little_left_is_not_a_review(self):
+        """Counted after the checks: a line that is taken out does not count, and the view alone is not enough."""
+        line = lambda text: {"text": text, "up": [], "down": [], "sources": ["UT1"]}
+        view, why = [line("무역휴전 연장에 매수세 유입")], reason(["일라이 릴리"], "up", "UBS의 최선호주 제시와 비만치료제 성장 기대", "UT1")
+        good = answer(summary=view, flow=[line("소비주 강세")], reasons=[why])
+        for parts in (
+            {"reasons": [reason(["테슬라"], "up", "성장 기대", "UT1")]}, {"flow": [line("소비주 강세")], "reasons": [why]}, {"summary": view, "reasons": [why]},
+            {"summary": view, "flow": [line("소비주 강세(UT1)")], "reasons": [why]},
+        ):
+            with self.assertRaises(ValueError), contextlib.redirect_stdout(io.StringIO()):
+                structured.write(review(), answer(**parts))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertIn("소비주 강세", structured.write(review(), good)[0])
 
     def test_a_saved_day_can_be_replayed(self):
         saved = json.loads(json.dumps(review(), ensure_ascii=False))
@@ -384,7 +399,7 @@ class ThemeTest(unittest.TestCase):
     def daily(self, *reasons):
         whole = {"title": "t", "date": "2026-12-24", "sections": [self.section()]}
         with contextlib.redirect_stdout(io.StringIO()):
-            text = structured.write(whole, answer(reasons=list(reasons)))[0]
+            text = laid_out(whole, answer(reasons=list(reasons)))
         return text.split("Daily Review\n")[1].splitlines()
 
     def test_reasons_are_grouped_under_their_etf(self):

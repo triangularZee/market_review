@@ -91,6 +91,15 @@ def source(section: dict, letter: str, tag: str, text: str, explains: bool = Tru
         }
 
 
+def stock_story(section: dict, tag: str, title: str, summary: str, name: str) -> None:
+    """A headline found for a stock. The same one found for another stock is one source about both."""
+    for key, item in section["sources"].items():
+        if key[1] == "S" and plain(item["text"].split(" — ")[0]) == plain(title):
+            item["about"] += [name] if name not in item["about"] else []
+            return
+    source(section, "S", tag, title + (f" — {summary}" if summary else ""), about=[name])
+
+
 def show(name: str, section: dict) -> str:
     change = section["quotes"][name]["change"]
     return f"{name}({change:+.2f}%)" if change else f"{name}(0.00%)"
@@ -285,7 +294,7 @@ def korea_section(data: dict, doc: dict | None, date: str) -> dict:
     movers = {n: {"english": n, "code": "", "change": q["change"]} for n in section["leaders"] if abs((q := section["quotes"][n])["change"]) >= 2}
     for name, articles in stock_headlines.fetch(movers, date, "한국").items():
         for article in articles:
-            source(section, "S", f"종목 기사 {article['source']} {article['at']}", article["title"], about=[name])
+            stock_story(section, f"종목 기사 {article['source']} {article['at']}", article["title"], "", name)
     return section
 
 
@@ -362,7 +371,7 @@ def us_section(data: dict, doc: dict | None, date: str, quotes=None) -> dict:
     headlines(section, [a for articles in (data.get("headlines") or {}).values() for a in articles], us.US_PREFERRED_SOURCES, date)
     for name, articles in stock_headlines.fetch(movers, date).items():
         for article in articles:
-            source(section, "S", f"종목 기사 {article['source']} {article['at']}", article["title"], about=[name])
+            stock_story(section, f"종목 기사 {article['source']} {article['at']}", article["title"], "", name)
     return section
 
 
@@ -490,7 +499,7 @@ def asia_section(country: str, data: dict, doc: dict | None, date: str, stories:
         for article in mover.get("articles") or []:
             if stock_headlines.repeats(article["title"], told):
                 continue
-            source(section, "S", f"종목 기사 {article['source']}", article["title"] + (f" — {article['summary']}" if article.get("summary") else ""), about=[name])
+            stock_story(section, f"종목 기사 {article['source']}", article["title"], article.get("summary") or "", name)
     return section
 
 
