@@ -189,7 +189,7 @@ class ReadersTest(unittest.TestCase):
 
     # --- the structured review
 
-    def run_structured(self, region, broken=(), prepare_fails=False, flags=("--send-telegram", "--send-readers"), thin=(), spoiled=""):
+    def run_structured(self, region, broken=(), prepare_fails=False, flags=("--send-telegram", "--send-readers"), thin=(), spoiled="", closed=()):
         """broken: countries whose message the model fails to answer. thin: countries where one of two
         lines is spoiled. Returns what was printed and,
         for every digest that was read, which variant was asked for."""
@@ -207,7 +207,7 @@ class ReadersTest(unittest.TestCase):
         def prepare(*_):
             if prepare_fails:
                 raise requests.ConnectionError("down")
-            return [review(countries) for countries in groups]
+            return [review(open_ones) for countries in groups if (open_ones := [c for c in countries if c not in closed])]
 
         def ask(one):
             if set(broken) & {s["country"] for s in one["sections"]}:
@@ -227,7 +227,7 @@ class ReadersTest(unittest.TestCase):
         with (
             patch.dict(os.environ, {"DIGEST_VARIANT": "ai"}),
             patch("sys.argv", ["main.py", "--region", region, "--structured", *flags]),
-            patch.object(main, "closed_countries", return_value=set()),
+            patch.object(main, "closed_countries", return_value=set(closed)),
             patch.object(main.telegram_digest, "load", side_effect=load),
             patch.object(material, "prepare", side_effect=prepare),
             patch.object(structured, "ask", side_effect=ask),
@@ -271,6 +271,17 @@ class ReadersTest(unittest.TestCase):
             self.run_structured("other", thin=["홍콩"], spoiled=spoiled)
             self.assertEqual(self.firsts(A), ["옛 방식 중국·홍콩", "새 방식 일본·대만"][::-1] if self.firsts(A)[0].startswith("새") else ["옛 방식 중국·홍콩", "새 방식 일본·대만"])
             self.assertEqual(self.firsts(OWNER), self.firsts(A))
+
+    def test_a_closed_market_does_not_count_as_an_empty_one(self):
+        """12/31: Japan and Korea are closed, Taiwan is not. The open one goes out the new way."""
+        self.run_structured("other", closed=["한국", "일본"])
+        self.assertEqual(self.firsts(A), ["새 방식 중국·홍콩", "새 방식 대만"])
+        self.assertTrue(self.telegram.texts(A)[-1].endswith("[일본] 휴장"))
+        self.assertEqual(check_sent.missing("asia"), ["한국"])  # its own run records the closed day
+        self.telegram.chats.clear()  # and when the open one fails, only that country is written the usual way
+        self.run_structured("other", closed=["한국", "일본"], broken=["대만"])
+        self.assertEqual(self.firsts(A), ["새 방식 중국·홍콩", "옛 방식 대만"])
+        self.assertTrue(self.telegram.texts(A)[-1].endswith("[일본] 휴장"))
 
     def test_nothing_collected_means_everything_the_usual_way(self):
         self.run_structured("other", prepare_fails=True)

@@ -199,6 +199,18 @@ class NoiseTest(unittest.TestCase):
         self.assertEqual([(s["text"], s["about"]) for s in section["sources"].values()], [("同一則 新聞！", ["가전자", "나전자"]), ("同一則新聞 續報", ["다전자"])])
 
 
+class ClosedTest(unittest.TestCase):
+    def test_a_closed_country_has_no_section_at_all(self):
+        seen = []
+        section = lambda country, *_: seen.append(country) or material.new_section(country, DAY)
+        with patch.object(material.other, "collect", return_value={}), patch("naver_scraper.fetch_global_indicators", return_value=None), \
+                patch.object(material.asia_reasons, "fetch", return_value=[]) as fetch, patch.object(material, "asia_section", side_effect=section):
+            whole = lambda closed: [[s["country"] for s in r["sections"]] for r in material.prepare("other", DAY, {}, closed)]
+            self.assertEqual(whole({"한국", "일본"}), [["중국", "홍콩"], ["대만"]])
+            self.assertEqual(whole({"중국", "홍콩"}), [["일본", "대만"]])
+            self.assertEqual([call.args[0] for call in fetch.call_args_list], ["중국", "홍콩", "대만", "일본", "대만"])
+
+
 class HeadlineTest(unittest.TestCase):
     def test_yesterday_is_searched_like_today(self):
         class Now(datetime):
