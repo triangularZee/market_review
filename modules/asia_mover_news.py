@@ -61,6 +61,7 @@ INDEX_DOWN = re.compile(r"[收下齐]跌|跌[\d.超逾]|收绿|飘绿|走低|走
 SCAN, BY_TURNOVER, BY_MOVE = 20, 2, 5
 # A short name that is also the start of another company's name.
 LONGER_NAMES = {"南亞": ("南亞科", "南亞電")}
+WIDE_SCAN, WIDE_TURNOVER = 100, 10  # when the reader is a model and not a word list: every large move, and the whole TOP10
 MORE_MOVES = {"홍콩": 8, "대만": 8}
 MIN_MOVE = 2.0
 TITLES_PER_STOCK = 2
@@ -118,13 +119,13 @@ def _changes(frame: pd.DataFrame) -> pd.Series:
     return difference / previous.where(previous != 0) * 100
 
 
-def pick_movers(frame: pd.DataFrame, by_move: int = BY_MOVE) -> list[dict]:
+def pick_movers(frame: pd.DataFrame, by_move: int = BY_MOVE, scan: int = SCAN, by_turnover: int = BY_TURNOVER) -> list[dict]:
     """The largest by turnover plus the largest moves among the most traded stocks."""
     if not isinstance(frame, pd.DataFrame) or frame.empty or "종목명" not in frame.columns:
         return []
     if not {"등락률", "등락"} & set(frame.columns):
         return []
-    top = frame.head(SCAN)
+    top = frame.head(scan)
     code_col = next((c for c in ("심볼", "종목코드") if c in top.columns), None)
     rows = [
         {"name": str(name).strip(), "code": str(code or "").strip(), "change": float(change)}
@@ -133,9 +134,9 @@ def pick_movers(frame: pd.DataFrame, by_move: int = BY_MOVE) -> list[dict]:
         )
         if str(name).strip() and pd.notna(change)
     ]
-    chosen = rows[:BY_TURNOVER]
+    chosen = rows[:by_turnover]
     for row in sorted(rows, key=lambda r: abs(r["change"]), reverse=True):
-        if len(chosen) >= BY_TURNOVER + by_move or abs(row["change"]) < MIN_MOVE:
+        if len(chosen) >= by_turnover + by_move or abs(row["change"]) < MIN_MOVE:
             break
         if row not in chosen:
             chosen.append(row)
@@ -200,9 +201,9 @@ def _local_names(country: str, movers: list[dict]) -> None:
         mover["names"] = name_variants(found.get(mover["code"], ""), country)
 
 
-def _search(query: str, country: str, date: str) -> list[dict]:
+def _search(query: str, country: str, date: str, window: str = "") -> list[dict]:
     day = datetime.strptime(date, "%Y-%m-%d")
-    window = f"after:{day - timedelta(days=1):%Y-%m-%d} before:{day + timedelta(days=1):%Y-%m-%d}"
+    window = window or f"after:{day - timedelta(days=1):%Y-%m-%d} before:{day + timedelta(days=1):%Y-%m-%d}"
     url = f"https://news.google.com/rss/search?q={quote(f'{query} {window}')}&{LOCALE[country]}"
     for wait in (2, 0):  # Google answers 503 now and then; one retry is enough
         try:
@@ -387,7 +388,10 @@ def fetch_mover_news(
     """{country: {"movers": [{name, change, articles}], "market": [articles]}}"""
     date = report_date or _now().strftime("%Y-%m-%d")
     movers = {
-        country: [m for name in names for m in pick_movers(markets.get(name), MORE_MOVES.get(country, BY_MOVE))]
+        country: [
+            m for name in names
+            for m in (pick_movers(markets.get(name), MORE_MOVES.get(country, BY_MOVE)) if judged else pick_movers(markets.get(name), WIDE_SCAN, WIDE_SCAN, WIDE_TURNOVER))
+        ]
         for country, names in country_markets.items()
         if country in LOCALE
     }
@@ -413,7 +417,7 @@ def fetch_mover_news(
             _add_summary(article, country, mover["change"] if judged else 0.0)
 
     queries = [(q, c, date) for c in movers for q in MARKET_QUERIES.get(c, ())]
-    with ThreadPoolExecutor(8) as pool:
+    with ThreadPoolExecutor(8 if judged else 12) as pool:
         stocks = pool.map(for_stock, [(country, m) for country, ms in movers.items() for m in ms])
         pooled = [a for found in pool.map(lambda q: _search(*q), queries) for a in found]
         closing = {

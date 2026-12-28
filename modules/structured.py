@@ -30,7 +30,7 @@ from modules.stock_headlines import repeats
 
 SMALL = 1.0  # a stock that moved less is not explained
 LARGE = {"미국": 2.0, "한국": 5.0, "중국": 3.0, "홍콩": 3.0, "일본": 2.0, "대만": 3.0}  # moves worth a line without a reason
-MOST = {"미국": 18, "한국": 10, "중국": 8, "홍콩": 8, "일본": 6, "대만": 8}
+MOST = {"미국": 18, "한국": 12, "중국": 12, "홍콩": 12, "일본": 12, "대만": 12}
 NEAR = (120, 420)  # how far around a stock's name a Korean source may give the reason
 SHARED = 0.4  # share of the reason's words found there
 SHORT_TEXT = 200
@@ -59,7 +59,7 @@ RULES = """너는 증권사 애널리스트다. {title}에 쓸 내용을 재료�
 - 시세표에서 크게 움직인 종목의 이유부터 찾는다.
 - [이유 아님] 표시가 있는 재료는 reasons 의 근거로 쓰지 않는다.
 
-{theme}[flow] 시장 전체와 업종의 흐름 1~3개. 하나에 한 가지 이야기. 한 종목의 이야기는 reasons 에만 쓰고, 한 줄 평에 쓴 말이나 sectors 에 적을 업종 이름을 되풀이하지 않는다.
+{korea}{theme}[flow] 시장 전체와 업종의 흐름 1~3개. 하나에 한 가지 이야기. 한 종목의 이야기는 reasons 에만 쓰고, 한 줄 평에 쓴 말이나 sectors 에 적을 업종 이름을 되풀이하지 않는다.
 - text: "상승", "마감", "부진"처럼 명사로 끝나는 한 문장(90자 이내). 시세표의 이름은 {{나스닥 종합}}처럼 중괄호 안에 적는다. 코드가 그 자리에 등락률을 붙이므로 등락률은 쓰지 않는다.
 - 금액이나 건수는 재료에 적힌 그대로만 쓴다.
 - up, down: 이 문장이 올랐다고 한 이름, 내렸다고 한 이름.
@@ -73,6 +73,9 @@ RULES = """너는 증권사 애널리스트다. {title}에 쓸 내용을 재료�
 
 [figures] {figures}
 {words}"""
+KOREA = """[한국] ETF 의 이름, 등락, 거래 이야기는 쓰지 않는다. 재료가 "TIGER 반도체" 같은 ETF 로 업종을 말하면 시세표의 업종이나 종목 이름으로 바꿔 쓰고, 맞는 것이 없으면 업종을 말로만 쓴다.
+
+"""
 THEME = """[theme] 미국의 종목 리뷰는 <주요 ETF>를 중심으로 쓴다. 오늘 수익률 상위와 하위이고, 먼저 적힌 것일수록 크게 움직였다.
 - reasons 는 <주요 ETF>에 적힌 순서대로, 그 ETF 에 속하는 종목의 이유를 하나 이상씩 찾는다. 그다음에 <거래대금 TOP10> 종목의 이유, 그다음에 크게 움직인 종목의 이유를 쓴다.
 - flow 는 1~2개만. ETF 의 등락은 표에 있으니 나열하지 않는다.
@@ -116,7 +119,7 @@ def prompt(review: dict) -> str:
     parts = [RULES.format(
         title=review["title"], most="·".join(f"{s['country']} {MOST[s['country']]}" for s in sections),
         figures=FIGURES[any(s["country"] in ASIA for s in sections)], words=WORDS if any(s["country"] in ASIA for s in sections) else "",
-        theme=THEME if any(s["themes"] for s in sections) else "",
+        theme=THEME if any(s["themes"] for s in sections) else "", korea=KOREA if any(s["country"] == "한국" for s in sections) else "",
     )]
     for section in sections:
         parts.append(f"\n===== {section['country']} =====\n<시세표>")
@@ -200,6 +203,10 @@ class Check:
     def text_of(self, keys: list[str]) -> str:
         return "\n".join(f"{self.section['sources'][k]['tag']} {self.section['sources'][k]['text']}" for k in keys)
 
+    def about_funds(self, text: str) -> bool:
+        """The Korean review is about companies and sectors, not ETFs (decided 2026-12-28)."""
+        return self.section["country"] == "한국" and ("ETF" in text.upper() or any(plain(f) in plain(text) for f in self.section["funds"]))
+
     def new_numbers(self, text: str, keys: list[str]) -> set[str]:
         return _numbers(text) - _source_numbers(self.text_of(keys)) - self.given
 
@@ -244,6 +251,8 @@ class Check:
             return None
         if need_source and not keys:
             return self.drop(part, "재료 번호가 없음", text)
+        if self.about_funds(text):
+            return self.drop(part, "한국은 ETF 를 쓰지 않음", text)
         for written in re.findall(r"\{([^{}]*)\}", text):
             if not self.name(written):
                 return self.drop(part, f"시세표에 없는 이름 {written}", text)
@@ -269,6 +278,8 @@ class Check:
             return self.drop("이유", "이유로 쓸 수 없는 재료", label)
         if not item.get("stated", True):
             return self.drop("이유", "재료가 주가와 잇지 않은 소식", label)
+        if self.about_funds(label):
+            return self.drop("이유", "한국은 ETF 를 쓰지 않음", label)
         extra = self.new_numbers(reason, keys)
         if not reason or extra:
             return self.drop("이유", f"재료에 없는 숫자 {', '.join(sorted(extra))}" if extra else "이유가 비어 있음", label)
@@ -313,7 +324,7 @@ class Check:
         known = self.name(name) or self.name(f"{name} 업종")
         if known and self.change(known) * (1 if up else -1) < 0:
             return self.drop("업종", f"방향이 시세와 다름 {show(known, self.section)}", name)
-        return {"name": name, "up": up, "sources": keys}
+        return None if known else {"name": name, "up": up, "sources": keys}  # the table already has it
 
     def figure(self, item: dict) -> dict | None:
         label, value, keys = str(item.get("label", "")).strip(), str(item.get("value", "")).strip(), self.sources(item)

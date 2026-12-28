@@ -24,7 +24,7 @@ from modules.asia_local_news import _tokens
 
 KST, NEW_YORK = ZoneInfo("Asia/Seoul"), ZoneInfo("America/New_York")
 HEADERS = {"User-Agent": "Mozilla/5.0"}
-MOST, PER_STOCK = 30, 5  # more headlines rather than a list of words that would sort them
+PER_STOCK = 5  # more headlines rather than a list of words that would sort them
 # Pages written by machines from price or filing data, not by a newsroom.
 MACHINE_MADE = re.compile(
     r"재경일보|TOKENPOST|MarketBeat|Defense World|ETF Daily|Simply Wall|Zacks|AD HOC|Stocktwits|Trading ?View|Moomoo|Quiver|GuruFocus"
@@ -67,10 +67,11 @@ def names_it(title: str, names: list[str]) -> bool:
 
 def queries(names: list[str], day: datetime, country: str) -> list[str]:
     """A date range finds a fraction of what 'the last day' finds (12/28: KH바텍 0 of 7 headlines),
-    so a review of today asks for the last day."""
+    so a review of today or yesterday asks for the last day or two."""
     if country == "한국":
-        if day.date() == datetime.now(KST).date():
-            return [f'"{names[0]}" 특징주 when:1d', f'"{names[0]}" when:1d']
+        days = (datetime.now(KST).date() - day.date()).days + 1
+        if days <= 2:
+            return [f'"{names[0]}" 특징주 when:{days}d', f'"{names[0]}" when:{days}d']
         return [f'"{names[0]}" (주가 OR 특징주) after:{day:%Y-%m-%d} before:{day + timedelta(days=2):%Y-%m-%d}']
     terms = " OR ".join(f'"{n}"' if not n.isupper() else f'"{n} stock"' for n in names)
     return [f"({terms}) (stock OR shares) after:{day:%Y-%m-%d} before:{day + timedelta(days=2):%Y-%m-%d}"]
@@ -95,7 +96,7 @@ def fetch(movers: dict[str, dict], date: str, country: str = "미국") -> dict[s
     opened, until = day.replace(hour=4, tzinfo=NEW_YORK), (day + timedelta(days=1)).replace(hour=7, minute=20, tzinfo=KST)
     if country == "한국":
         opened, until = day.replace(hour=7, tzinfo=KST), day.replace(hour=20, tzinfo=KST)
-    chosen = sorted(movers.items(), key=lambda item: -abs(item[1]["change"]))[:MOST]
+    chosen = sorted(movers.items(), key=lambda item: -abs(item[1]["change"]))
 
     def one(item):
         name, mover = item

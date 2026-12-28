@@ -72,6 +72,8 @@ class DigestTest(unittest.TestCase):
 
     def test_waits_for_a_late_file_but_not_past_the_deadline(self):
         clock = datetime.now(td.KST)
+        if (clock - timedelta(minutes=3)).date() != (clock + timedelta(minutes=3)).date():
+            self.skipTest("a deadline is a time of the same day; midnight is too near")
         until = (clock + timedelta(minutes=2)).strftime("%H:%M")
         past = (clock - timedelta(minutes=2)).strftime("%H:%M")
         real_sleep = td.time.sleep

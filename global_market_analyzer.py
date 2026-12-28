@@ -406,6 +406,10 @@ def _fetch_taiwan_twse_ranking(top_n: int = 50, day: str = "") -> pd.DataFrame:
             df = df[df["_거래대금숫자"].gt(0) & df["종목명"].astype(str).str.strip().ne("")]
             if "종목코드" in df.columns:
                 df = df[~df["종목코드"].astype(str).str.startswith("00")]
+            # every listed stock, for one that an article names: {code: (name, close, change)}
+            df.attrs["listed"] = {
+                str(row["종목코드"]): (row["종목명"], row["종가"], row["등락"]) for _, row in df.iterrows()
+            } if {"종목코드", "종가", "등락"} <= set(df.columns) else {}
             df = df.sort_values("_거래대금숫자", ascending=False).head(top_n)
             df = df.drop(columns=["_거래대금숫자"])
         return df.reset_index(drop=True)

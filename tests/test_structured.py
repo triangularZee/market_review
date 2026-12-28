@@ -13,7 +13,7 @@ import pandas as pd
 import requests
 
 import gemini_reporter
-from modules import etf_flow, etf_holdings, material, stock_headlines, structured
+from modules import asia_sectors, etf_flow, etf_holdings, material, stock_headlines, structured
 
 NOTE = (
     "12/24 특징 종목: 일라이릴리(+1.55%)는 UBS가 2027년 최선호주로 제시하자 비만치료제 성장 기대에 상승. " + "그 밖의 이야기. " * 60
@@ -212,18 +212,26 @@ class MaterialTest(unittest.TestCase):
         self.assertFalse(stock_headlines.repeats(gives_reason, ["美 반도체 규제 강화 우려에 코스피 2%↓…삼전닉스 동반 하락"]))
         self.assertTrue(stock_headlines.repeats(gives_reason, ["美 대중 반도체 수출통제 강화 우려에 삼성전자·SK하이닉스 동반 하락"]))
 
-    def test_etf_name_does_not_answer_to_the_sector(self):
+    def test_korea_has_sectors_and_no_etf(self):
         doc = {"items": [{"market": "KR", "kind": "recap", "type": "recap", "segment": "after_close", "first_seen": "2026-12-28T16:44:00+09:00",
                           "text_internal": "반도체 부진에 TIGER 반도체(-3.12%), 삼성전자(-2.50%) 하락", "moves": []}], "filings": []}
         codes = {"TIGER 반도체": ("TIGER 반도체", "091230"), "삼성전자": ("삼성전자", "005930")}
+        sectors = {"제약": 2.89, "보험": 0.09, "전기전자": -2.88, "건설": -3.01, "화학": 0.0}
         data = {"global_indicators": pd.DataFrame([{"종목명": "코스피", "현재가": "5139.09", "등락률(%)": "-2.05", "분류": "국내지수"}]), "investor": {}}
         with patch.object(material, "_domestic_code", side_effect=codes.get), \
                 patch.object(material.stock_headlines, "fetch", return_value={}), patch.object(material, "most_traded", return_value={}), \
+                patch.object(material, "korean_sectors", return_value=sectors), patch.object(material, "_listed_as", side_effect=lambda code: "stock" if code == "005930" else "etf"), \
                 patch.object(material.telegram_digest, "fetch_changes", return_value={"091230": "-3.12%", "005930": "-2.72%"}):
             section = material.korea_section(data, doc, "2026-12-28")
-        self.assertEqual({n: q["change"] for n, q in section["quotes"].items()}, {"코스피": -2.05, "TIGER 반도체": -3.12, "삼성전자": -2.72})
-        self.assertNotIn("반도체", section["alias"])  # and the 15:30 close replaces the note's own number
-        self.assertEqual(section["before"], ["주요 지수:", "• 코스피 5,139.09 (-2.05%)"])
+        self.assertEqual({n: q["change"] for n, q in section["quotes"].items() if q["kind"] != "업종"}, {"코스피": -2.05, "삼성전자": -2.72})  # at the 15:30 close
+        self.assertEqual(section["funds"], ["TIGER 반도체"])
+        self.assertEqual(section["before"], ["주요 지수:", "• 코스피 5,139.09 (-2.05%)", "", "상승/하락 섹터", "• 상승: 제약(+2.89%), 보험(+0.09%)", "• 하락: 건설(-3.01%), 전기전자(-2.88%)"])
+        check = structured.Check(section, "2026-12-28")
+        line = lambda text: check.line("흐름", {"text": text, "up": [], "down": [], "sources": ["KT1"]}, True)
+        self.assertTrue(line("반도체 부진에 {전기전자 업종} 약세"))
+        for text in ("반도체 부진에 TIGER 반도체 하락", "레버리지 ETF 줄하락"):
+            self.assertIsNone(line(text))
+        self.assertEqual({x["why"] for x in check.out}, {"한국은 ETF 를 쓰지 않음"})
         self.assertEqual(section["sources"]["KT1"]["tag"], "마감 정리 마감 뒤 16:44")
 
     def test_the_most_traded_list_gives_names_not_changes(self):
@@ -285,8 +293,8 @@ class FormatTest(unittest.TestCase):
 
     HEADS = {
         "미국": ["<한 줄 평>", "주요 지수:", "상승/하락 섹터", "NASDAQ 거래대금 TOP10", "NYSE 거래대금 TOP10", "ETF 흐름", "Daily Review"],
-        "중국": ["[중국]", "<한 줄 평>", "주요 지수:", "상해 거래대금 TOP10", "심천 거래대금 TOP10", "Daily Review"],
-        "대만": ["[대만]", "<한 줄 평>", "주요 지수:", "거래대금 TOP10", "Daily Review"],
+        "중국": ["[중국]", "<한 줄 평>", "주요 지수:", "상승/하락 섹터", "상해 거래대금 TOP10", "심천 거래대금 TOP10", "Daily Review"],
+        "대만": ["[대만]", "<한 줄 평>", "주요 지수:", "상승/하락 섹터", "거래대금 TOP10", "Daily Review"],
     }
 
     def heads(self, text):
@@ -323,16 +331,18 @@ class FormatTest(unittest.TestCase):
         indicators = pd.DataFrame([{"종목명": n, "코드": "", "현재가": level, "전일대비": "", "등락률(%)": change, "분류": "해외지수(중국)"} for n, change, level in
                                    (("상해종합", "-0.11", "3553.67"), ("심천종합", "-0.42", "1953.23"), ("CSI300", "-0.07", "3899.96"))])
         frame = pd.DataFrame([{"종목명": "한무기", "심볼": "688256", "영문명": "", "등락률": -1.64, "거래대금": 5.0}])
-        china = material.asia_section("중국", {"global_indicators": indicators, "markets": {"상해(후강통)": frame, "심천(선강통)": frame}}, None, "2026-12-28")
+        with patch.object(material.asia_sectors, "fetch", return_value={"전자": -0.97, "은행": 0.2}):
+            china = material.asia_section("중국", {"global_indicators": indicators, "markets": {"상해(후강통)": frame, "심천(선강통)": frame}}, None, "2026-12-28")
         listed = pd.DataFrame([{"종목명": "台積電", "종가": "2110", "등락": "0", "거래대금": 8e10}])
         listed.attrs.update(taiex={"value": "38040.02", "change_pct": "2.06", "date": "2026-12-28"}, flows={"외국인": 253.0, "투신": -27.1, "3대 법인 합계": 246.6})
         with patch.object(material, "taiwan_names", return_value={}):
+            listed.attrs["sectors"] = [("광전", 0.97), ("반도체", -0.34)]
             taiwan = material.asia_section("대만", {"global_indicators": pd.DataFrame(), "markets": {"대만": listed}}, None, "2026-12-28")
         text = self.text([china, taiwan])
         self.assertEqual(self.heads(text), self.HEADS["중국"] + self.HEADS["대만"])
         self.assertIn("\n[중국]\n<한 줄 평>\n- 첫 문장\n- 둘째 문장\n\n주요 지수:\n• 상해종합 -0.11%(3,553.67) | 심천종합 -0.42%(1,953.23) | CSI300 -0.07%(3,899.96)\n• 과창50 -1.83%\n\n"
-                      "상해 거래대금 TOP10: 한무기(-1.64%)\n심천 거래대금 TOP10: 한무기(-1.64%)\n\nDaily Review\n", text)
-        self.assertIn("• TAIEX +2.06%(38,040.02)\n• 수급: 외국인 +253.0억 대만달러, 투신 -27.1억 대만달러(3대 법인 합계 +246.6억 대만달러)\n\n거래대금 TOP10: TSMC(0.00%)", text)
+                      "상승/하락 섹터\n• 상승: 은행(+0.20%)\n• 하락: 전자(-0.97%)\n\n상해 거래대금 TOP10: 한무기(-1.64%)\n심천 거래대금 TOP10: 한무기(-1.64%)\n\nDaily Review\n", text)
+        self.assertIn("• TAIEX +2.06%(38,040.02)\n• 수급: 외국인 +253.0억 대만달러, 투신 -27.1억 대만달러(3대 법인 합계 +246.6억 대만달러)\n\n상승/하락 섹터\n• 상승: 광전(+0.97%)\n• 하락: 반도체(-0.34%)\n\n거래대금 TOP10: TSMC(0.00%)", text)
 
 
 class ThemeTest(unittest.TestCase):
@@ -402,6 +412,23 @@ class ThemeTest(unittest.TestCase):
                 self.assertEqual(etf_holdings.fetch(["IGV", "IBIT"]), {"IGV": [["MSFT", 8.6]]})
             with patch.object(etf_holdings, "_session", side_effect=requests.ConnectionError):
                 self.assertEqual(etf_holdings.fetch(["IGV", "BOTZ"]), {"IGV": [["MSFT", 8.6]]})
+
+
+class SectorTest(unittest.TestCase):
+    def test_another_days_sectors_are_never_used(self):
+        def reply(url, **_):
+            if "gtimg" in url:
+                row = lambda code, day, change: "v=" + "~".join(["1", "电子", f"01{code}"] + ["0"] * 27 + [f"{day}150004", "0", change, ""])
+                return ";".join([row("801080", "20261228", "-0.97"), row("801780", "20261225", "0.20")]).encode("gbk")
+            if "eastmoney" in url:
+                return json.dumps({"data": {"diff": [{"f12": "HSCIIT", "f3": -3.25, "f297": 20261228}, {"f12": "HSCIFN", "f3": -0.51, "f297": 20261225}]}}).encode()
+            return b"202612281659" if url.endswith(".time.txt") else json.dumps({"IndustryType": {"bank": {"previousDayRatio": "1.17"}, "new": {"previousDayRatio": "9"}}}).encode()
+
+        with patch.object(asia_sectors, "_get", side_effect=reply), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual({c: asia_sectors.fetch(c, "2026-12-28") for c in ("중국", "홍콩", "일본", "대만")}, {"중국": {"전자": -0.97}, "홍콩": {"정보기술": -3.25}, "일본": {"은행": 1.17}, "대만": {}})
+            self.assertEqual(asia_sectors.fetch("일본", "2026-12-29"), {})
+        with patch.object(asia_sectors, "_get", side_effect=requests.ConnectionError), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(asia_sectors.fetch("일본", "2026-12-28"), {})
 
 
 class ModelTest(unittest.TestCase):

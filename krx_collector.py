@@ -99,6 +99,22 @@ def get_cumulative_net_value(market: str = "KOSPI") -> pd.DataFrame:
 
 
 # ═══════════════════════════════════════════════════════════
+# 업종지수 등락률
+# ═══════════════════════════════════════════════════════════
+
+def get_sector_changes(date: str, market: str = "KOSPI") -> dict[str, float]:
+    """{'제약': 2.89, ...}: 거래소 업종지수의 정규장 종가 등락률. 규모별·파생 지수와
+    거의 모든 업종을 합친 '제조'는 뺀다. 지수라서 시간외 거래에 움직이지 않는다."""
+    frame = stock.get_index_price_change_by_ticker(date, date, market)
+    if frame is None or frame.empty or "등락률" not in frame.columns:
+        return {}
+    return {
+        str(name).strip(): round(float(row["등락률"]), 2) for name, row in frame.iterrows()
+        if not str(name).startswith(("코스피", "코스닥")) and str(name).strip() != "제조"
+    }
+
+
+# ═══════════════════════════════════════════════════════════
 # [0795] 순매수/순매도 종목 (거래대금)
 # ═══════════════════════════════════════════════════════════
 
