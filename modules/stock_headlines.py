@@ -24,7 +24,7 @@ from modules.asia_local_news import _tokens
 
 KST, NEW_YORK = ZoneInfo("Asia/Seoul"), ZoneInfo("America/New_York")
 HEADERS = {"User-Agent": "Mozilla/5.0"}
-MOST, PER_STOCK = 24, 5  # more headlines rather than a list of words that would sort them
+MOST, PER_STOCK = 30, 5  # more headlines rather than a list of words that would sort them
 # Pages written by machines from price or filing data, not by a newsroom.
 MACHINE_MADE = re.compile(
     r"재경일보|TOKENPOST|MarketBeat|Defense World|ETF Daily|Simply Wall|Zacks|AD HOC|Stocktwits|Trading ?View|Moomoo|Quiver|GuruFocus"

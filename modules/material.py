@@ -8,7 +8,8 @@ A review is {"title", "date", "sections": [...]}. A section holds one country:
   quotes   name -> {"change", "kind", "level"}: the only names and changes the review may show
   alias    other spellings -> name
   sources  "UT1" -> {"tag", "text", "explains", "about"}
-  before   lines laid out by code (indices, flows, TOP10)
+  before   lines laid out by code (indices, sectors, flows, TOP10, ETF table), as the review has always had them
+  themes   (US) the ETFs the stock review is built around, with the stocks they hold
   leaders  the most traded stocks, to mention when nothing explains a large move
 Everything is plain JSON, so a day can be saved and replayed (main.py --save-dir).
 """
@@ -24,7 +25,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import requests
 
-from modules import etf_flow, korea, other, quote_check, stock_headlines, telegram_digest, us
+from modules import etf_flow, etf_holdings, korea, other, quote_check, stock_headlines, telegram_digest, us
 from modules.asia_local_news import LOCAL_SOURCES
 from modules.asia_mover_news import _changes
 from modules.formatting import _format_text_number
@@ -41,8 +42,8 @@ TAIWAN_NAMES = (  # official lists: company short name, English short name
     ("https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O", "CompanyAbbreviation", "Symbol"),
 )
 SECTOR_FUNDS = ("XLK", "XLC", "XLY", "XLP", "XLF", "XLRE.K", "XLV", "XLI", "XLB", "XLU", "XLE")
-SHORT = {"AMD(어드밴스드 마이크로 디바이시스)": "AMD", "제너럴 모터스 컴퍼니": "GM"}  # names too long to print beside a number
-TAIL = re.compile(r" (?:Class [A-C]|컴퍼니|글로벌|홀딩스|그룹|코퍼레이션)$")
+SHORT = {"AMD(어드밴스드 마이크로 디바이시스)": "AMD", "제너럴 모터스 컴퍼니": "GM", "누": "누 홀딩스"}  # names too long to print beside a number
+TAIL = re.compile(r"(?<=..) (?:Class [A-C]|컴퍼니|글로벌|홀딩스|그룹|코퍼레이션)$")
 
 
 # ── a section
@@ -51,7 +52,7 @@ def plain(name: str) -> str:
 
 
 def new_section(country: str, date: str = "") -> dict:
-    return {"country": country, "date": date, "quotes": {}, "alias": {}, "sources": {}, "before": [], "leaders": []}
+    return {"country": country, "date": date, "quotes": {}, "alias": {}, "sources": {}, "before": [], "themes": [], "leaders": []}
 
 
 def number(value) -> float | None:
@@ -253,6 +254,26 @@ def _ranked(frame, count: int) -> list:
     return [row for _, _, row in sorted(rows, key=lambda x: -x[0])[:count]]
 
 
+def themes(section: dict, funds: list, by_symbol: dict[str, str], quotes, movers: dict | None = None) -> None:
+    """The leading ETFs with the stocks they hold. Weight times change says which of them moved the fund."""
+    leading = etf_flow.leading(funds)
+    held = etf_holdings.fetch([fund.symbol for fund, _ in leading])
+    missing = sorted({t for rows in held.values() for t, _ in rows if t not in by_symbol and re.fullmatch(r"[A-Z]{1,5}(?:[.-][A-Z])?", t)})
+    with ThreadPoolExecutor(8) as pool:
+        for ticker, found in zip(missing, pool.map(quotes.stock, missing)):
+            if found and found[2]:
+                by_symbol[ticker] = quote(section, found[0], found[1], "종목", also=(ticker,)) or ""
+    for fund, why in leading:
+        members = [[by_symbol[t], weight] for t, weight in held.get(fund.symbol, []) if by_symbol.get(t)]
+        section["themes"].append({
+            "name": section["alias"].get(plain(f"{fund.name} ETF")) or section["alias"].get(plain(f"{fund.name} 업종")),
+            "label": f"{fund.name} {fund.symbol}", "times": round(fund.times, 1) if fund.times else None, "why": why, "members": members,
+        })
+        for name, _ in members:
+            if movers is not None and abs(section["quotes"][name]["change"]) >= 2:
+                movers.setdefault(name, {"english": "", "code": next(t for t, n in by_symbol.items() if n == name), "change": section["quotes"][name]["change"]})
+
+
 def us_section(data: dict, doc: dict | None, date: str, quotes=None) -> dict:
     section, quotes = new_section("미국", date), quotes or quote_check.Quotes(date.replace("-", ""))
     indices = []
@@ -263,9 +284,7 @@ def us_section(data: dict, doc: dict | None, date: str, quotes=None) -> dict:
             if quote(section, name, row.get("등락률(%)"), "지수" if main else "환율·상품", level) and main:
                 indices.append(f"• {name} {section['quotes'][name]['change']:+.2f}%({level})")
     for name, also in (("필라델피아 반도체지수", ("필라델피아 반도체", "SOX")), ("러셀2000", ("러셀 2000 지수",))):
-        change = quotes.index(plain(name).replace("지수", ""))
-        if quote(section, name, change, "지수", also=also):
-            indices.append(f"• {name} {change:+.2f}%")
+        quote(section, name, quotes.index(plain(name).replace("지수", "")), "지수", also=also)  # for the text; the list keeps its four
     section["before"] = ["주요 지수:", *indices]
 
     funds = {fund.code: fund for fund in data.get("etf_funds") or []}
@@ -276,16 +295,16 @@ def us_section(data: dict, doc: dict | None, date: str, quotes=None) -> dict:
     if len(sectors) >= 9:
         say = lambda items: ", ".join(f"{f.name}({etf_flow._percent(f.change)})" for f in items)
         up, down = [f for f in sectors if f.change > 0], [f for f in sectors if f.change < 0]
-        section["before"] += ["", f"상승/하락 업종 (업종 ETF {len(sectors)}개 가운데 상승 {len(up)})"]
-        section["before"] += [f"• 상승: {say(up[:4])}"] * bool(up) + [f"• 하락: {say(down[::-1][:4])}"] * bool(down)
+        section["before"] += ["", "상승/하락 섹터", f"• 상승: {say(up[:4]) or '없음'}", f"• 하락: {say(down[::-1][:4]) or '없음'}"]
 
-    movers, tops = {}, []
+    movers, tops, by_symbol = {}, [], {}
     for label, key in (("NASDAQ", "stock_nasdaq"), ("NYSE", "stock_nyse")):
         top = _ranked(data.get(key), 100)
         names = [quote(section, r.get("종목명", ""), r.get("등락률"), "종목", also=(r.get("영문명", ""), r.get("심볼", ""))) for r in top]
+        by_symbol.update({str(r.get("심볼", "")): n for r, n in zip(top, names) if n})
         shown = [n for n in names if n][:10]
         section["leaders"] += shown
-        tops += [f"{label} 거래대금 TOP10: " + ", ".join(show(n, section) for n in shown)] if shown else []
+        tops += [f"{label} 거래대금 TOP10: {us._top_value_line(data.get(key), 10)}"] if shown else []
         for rank, (name, row) in enumerate(zip(names, top)):
             change = section["quotes"][name]["change"] if name else 0
             if name and (rank < 12 and abs(change) >= 1 or rank < 60 and abs(change) >= 3):
@@ -294,6 +313,7 @@ def us_section(data: dict, doc: dict | None, date: str, quotes=None) -> dict:
     if data.get("etf_flow"):
         section["before"] += ["", data["etf_flow"]]
 
+    themes(section, list(funds.values()), by_symbol, quotes, movers)
     telegram(section, doc)
     _look_up(section, doc, quotes)
     headlines(section, [a for articles in (data.get("headlines") or {}).values() for a in articles], us.US_PREFERRED_SOURCES, date)
@@ -353,9 +373,8 @@ def asia_section(country: str, data: dict, doc: dict | None, date: str) -> dict:
         name = str(row.get("종목명", "")).strip()
         if any(word in name or word in str(row.get("코드", "")) for word in other.COUNTRY_INDEX_KEYWORDS.get(country, [])):
             quote(section, name, row.get("등락률(%)"), "지수", _format_text_number(row.get("현재가", ""), 2))
-    section["before"] = ["주요 지수:"] + [
-        f"• {name} {q['change']:+.2f}%({q['level']})" for name, q in section["quotes"].items() if q["kind"] == "지수"
-    ]
+    line = other._country_index_line(country, indicators, taiex)
+    section["before"] = ["주요 지수:"] + ([line.replace("- 주요 지수: ", "• ")] if line else [])
     tops = []
     for market, frame in frames.items():
         if not isinstance(frame, pd.DataFrame) or frame.empty:
@@ -377,7 +396,9 @@ def asia_section(country: str, data: dict, doc: dict | None, date: str) -> dict:
             tops.append(f"{label}거래대금 TOP{other.TOP_COUNT}: " + ", ".join(show(n, section) for n in shown))
         flows = frame.attrs.get("flows") or {}
         if flows:
-            section["before"].append("• 거래소 집계 순매수(억 대만달러): " + ", ".join(f"{k} {v:+,.1f}" for k, v in flows.items()))
+            each = [f"{name} {value:+,.1f}억 대만달러" for name, value in flows.items() if "합계" not in name]
+            total = [f"({name} {value:+,.1f}억 대만달러)" for name, value in flows.items() if "합계" in name]
+            section["before"].append("• 수급: " + ", ".join(each) + "".join(total))
     section["before"] += ["", *tops] if tops else []
 
     telegram(section, doc)

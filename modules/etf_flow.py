@@ -218,6 +218,25 @@ def ranked(funds: list[Fund], key, highest: bool) -> list[Fund]:
     return picked
 
 
+LEAD = 3  # of each list, for the stock review
+NO_STOCKS = {"USO", "UNG", "GLD", "SLV"}  # and every bond fund: there is no stock to write about
+
+
+def leading(funds: list[Fund]) -> list[tuple[Fund, list[str]]]:
+    """The funds the stock review is built around: top and bottom three by return, then by dollars
+    traded against their own average. A fund on two lists comes once, with both reasons."""
+    pool = [f for f in funds if f.kind != "채권" and f.code not in NO_STOCKS]
+    traded = [f for f in pool if f.times is not None and f.average >= LIQUID]
+    found: dict[str, tuple[Fund, list[str]]] = {}
+    for label, group, key, highest in (
+        ("수익률 상위", pool, lambda f: f.change, True), ("수익률 하위", pool, lambda f: f.change, False),
+        ("거래대금 증감 상위", traded, lambda f: f.times, True), ("거래대금 증감 하위", traded, lambda f: f.times, False),
+    ):
+        for fund in ranked(group, key, highest)[:LEAD]:
+            found.setdefault(fund.code, (fund, []))[1].append(label)
+    return list(found.values())
+
+
 def _percent(change: float) -> str:
     return f"{change:+.2f}%" if round(change, 2) else "0.00%"
 
