@@ -64,7 +64,10 @@ RULES = """너는 증권사 애널리스트다. {title}에 쓸 내용을 재료�
 - 금액이나 건수는 재료에 적힌 그대로만 쓴다.
 - up, down: 이 문장이 올랐다고 한 이름, 내렸다고 한 이름.
 
-[summary] 한 줄 평. 반드시 두 문장을 따로 적는다. 첫째는 지수의 방향과 그날 가장 큰 이유, 둘째는 거래대금 상위 종목이나 업종의 쏠림 또는 차별화. 쓰는 법은 flow 와 같다.
+[summary] 한 줄 평. 반드시 두 문장을 따로 적는다. 첫째는 그날 시장을 움직인 가장 큰 이유와 그 전개, 둘째는 거래대금 상위 종목이나 업종의 쏠림 또는 차별화.
+- text: 이유와 전개만 쓴다. 지수 이름과 등락률, "상승 마감" 같은 마감 결과는 바로 아래 주요 지수에 있으므로 쓰지 않는다. 그 밖의 쓰는 법은 flow 와 같다.
+  좋은 예: "미·중 무역휴전 연장에 매수세가 유입됐으나 장 후반 반도체 수출통제 법안 서명 예고로 상승폭 축소"
+- result: 지수가 어떻게 끝났는지. text 에서 뺀 말은 여기에만 적는다. 화면에는 나오지 않는다. 할 말이 없으면 빈 문자열.
 
 [sectors] 재료가 오늘 크게 올랐거나 내렸다고 말한 업종 가운데 시세표에 없는 것. name 은 재료의 뜻 그대로 한국어로 짧게 ("광섬유", "희토류").
 
@@ -101,7 +104,7 @@ def schema(countries: list[str]) -> dict:
     line = items(text=text, up=names, down=names, sources=names)
     theme = {"theme": text} if "미국" in countries else {}
     return {"type": "OBJECT", "required": ["sections"], "properties": {"sections": items(
-        country={"type": "STRING", "enum": countries}, summary=line, flow=line,
+        country={"type": "STRING", "enum": countries}, summary=items(text=text, result=text, up=names, down=names, sources=names), flow=line,
         reasons=items(names=names, direction=side, reason=text, stated={"type": "BOOLEAN"}, sources=names, **theme),
         sectors=items(name=text, direction=side, sources=names),
         figures=items(label=text, value=text, sources=names),
@@ -429,7 +432,8 @@ def _rest(section: dict, kept: dict) -> str:
 def render(kept: list[dict], review: dict) -> str:
     lines = [review["title"]]
     for section, part in zip(review["sections"], kept):
-        summary, daily = set(), set()
+        # The indices stand right below the one-line view: it never repeats their changes.
+        summary, daily = {n for n, q in section["quotes"].items() if q["kind"] == "지수"}, set()
         lines += ["", f"[{section['country']}]"] if len(review["sections"]) > 1 else [""]
         lines += ["<한 줄 평>", *(f"- {_filled(item['text'], section, summary)}" for item in part["summary"])] if part["summary"] else []
         before = list(section["before"])

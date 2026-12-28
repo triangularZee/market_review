@@ -157,7 +157,7 @@ class RenderTest(unittest.TestCase):
             text, _, out, measures = structured.write(review(), said)
         self.assertEqual(out, [])
         self.assertEqual(text, "\n".join([
-            "26.12.24 미국 마감시황", "", "<한 줄 평>", "- 무역휴전 기대에 나스닥 종합(+0.63%) 상승 마감", "",
+            "26.12.24 미국 마감시황", "", "<한 줄 평>", "- 무역휴전 기대에 나스닥 종합 상승 마감", "",
             "주요 지수:", "• 나스닥 종합 +0.63%(25,187.15)", "", "NASDAQ 거래대금 TOP10: 엔비디아(+0.72%)", "", "Daily Review",
             "• 나스닥 종합(+0.63%)은 상승, 장 후반 마이크론 테크놀로지(-1.41%) 등 반도체는 하락", "• 연말 소비 호조에 비자(+1.51%) 상승",
             "• 그 밖의 큰 움직임: 블룸 에너지(-2.34%) 하락", "• 그 밖의 업종: 반도체 약세",
@@ -169,6 +169,16 @@ class RenderTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             text = structured.write(review(), answer(flow=[line("{나스닥 종합} 상승 출발, {비자} 강세"), line("{나스닥 종합} 상승폭 축소, {비자} 유지")]))[0]
         self.assertIn("• 나스닥 종합(+0.63%) 상승 출발, 비자(+1.51%) 강세\n• 나스닥 종합 상승폭 축소, 비자(+1.51%) 유지", text)
+
+    def test_the_one_line_view_leaves_the_indices_to_the_list_below(self):
+        """'S&P 500(+0.71%), 나스닥 종합(+0.63%) 상승 마감' only repeated the lines under it (decided 2026-12-28)."""
+        fields = structured.schema(["미국"])["properties"]["sections"]["items"]["properties"]
+        self.assertIn("result", fields["summary"]["items"]["properties"])
+        self.assertNotIn("result", fields["flow"]["items"]["properties"])
+        said = {"text": "무역휴전 연장에 매수세 유입, {비자} 등 소비주 강세", "result": "{나스닥 종합} 상승 마감", "up": ["나스닥 종합", "비자"], "down": [], "sources": ["UT1"]}
+        with contextlib.redirect_stdout(io.StringIO()):
+            text = structured.write(review(), answer(summary=[said]))[0]
+        self.assertIn("<한 줄 평>\n- 무역휴전 연장에 매수세 유입, 비자(+1.51%) 등 소비주 강세\n\n주요 지수:", text)
 
     def test_nothing_left_is_not_a_review(self):
         with self.assertRaises(ValueError), contextlib.redirect_stdout(io.StringIO()):
