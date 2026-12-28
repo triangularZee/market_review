@@ -328,22 +328,21 @@ class FormatTest(unittest.TestCase):
 class ThemeTest(unittest.TestCase):
     """The US stock review is built around the ETFs at the top and bottom (decided 2026-12-28)."""
 
-    def test_returns_come_first_and_bonds_never(self):
+    def test_only_returns_choose_and_bonds_never_do(self):
         fund = lambda code, change, times: etf_flow.Fund(code, change, times * 1e9, 1e9)
         funds = [fund("IBIT.O", 5.4, 0.8), fund("BOTZ.O", 1.8, 0.5), fund("IGV", 1.2, 0.2), fund("XLF", 1.0, 0.6), fund("SMH.O", -0.7, 0.5), fund("DRAM.K", -1.3, 0.3),
                  fund("EWZ", -0.6, 0.1), fund("UNG", -2.1, 0.5), fund("USO", -1.0, 3.0), fund("TLT.O", 9.0, 9.0), fund("GDX", 0.7, 2.0)]
         self.assertEqual([(f.symbol, why) for f, why in etf_flow.leading(funds)], [
-            ("IBIT", ["수익률 상위", "거래대금 증감 상위"]), ("BOTZ", ["수익률 상위"]), ("IGV", ["수익률 상위", "거래대금 증감 하위"]),
-            ("DRAM", ["수익률 하위", "거래대금 증감 하위"]), ("SMH", ["수익률 하위"]), ("EWZ", ["수익률 하위", "거래대금 증감 하위"]),
-            ("GDX", ["거래대금 증감 상위"]), ("XLF", ["거래대금 증감 상위"]),
+            ("IBIT", "수익률 상위"), ("BOTZ", "수익률 상위"), ("IGV", "수익률 상위"), ("XLF", "수익률 상위"), ("GDX", "수익률 상위"), ("DRAM", "수익률 하위"), ("SMH", "수익률 하위"), ("EWZ", "수익률 하위"),
         ])
+        self.assertEqual([f.symbol for f, _ in etf_flow.leading(funds[:4])], ["IBIT", "BOTZ", "IGV", "XLF"])  # nothing twice when few were read
 
     def section(self):
         section = review()["sections"][0]
         for name, change, kind in (("비트코인 ETF", 5.36, "ETF"), ("소프트웨어 ETF", 1.25, "ETF"), ("메모리 ETF", -1.27, "ETF"), ("바이오 ETF", 0.4, "ETF"),
                                    ("세일즈포스", 1.87, "종목"), ("팔란티어", 0.16, "종목"), ("서비스나우", -2.1, "종목"), ("마이크로소프트", 1.4, "종목")):
             material.quote(section, name, change, kind)
-        theme = lambda name, symbol, times, *members: {"name": f"{name} ETF", "label": f"{name} {symbol}", "times": times, "why": ["수익률 상위"], "members": [list(m) for m in members]}
+        theme = lambda name, symbol, times, *members: {"name": f"{name} ETF", "label": f"{name} {symbol}", "times": times, "why": "수익률 상위", "members": [list(m) for m in members]}
         section["themes"] = [theme("비트코인", "IBIT", 0.8), theme("소프트웨어", "IGV", 0.2, ("팔란티어", 9.0), ("마이크로소프트", 8.6), ("오라클", 6.7), ("세일즈포스", 4.0), ("서비스나우", 4.0)),
                              theme("메모리", "DRAM", None, ("마이크론 테크놀로지", 20.0))]
         section["leaders"] = ["엔비디아", "비자"]
@@ -370,6 +369,22 @@ class ThemeTest(unittest.TestCase):
     def test_a_stock_goes_to_the_first_leading_etf_that_holds_it(self):
         lines = self.daily({**reason(["오라클"], "up", "거래대금 12억 달러 기록", "UT1"), "theme": ""})
         self.assertEqual(lines[0], "• [소프트웨어 IGV +1.25%, 거래대금 0.2배] 거래대금 12억 달러 기록에 오라클(+1.88%) 상승. 그 밖의 구성 종목 마이크로소프트(+1.40%), 세일즈포스(+1.87%) 상승")
+
+    def test_three_at_each_end_and_an_empty_one_gives_way(self):
+        section = self.section()
+        for name, change in (("인도 ETF", 3.0), ("은행 ETF", 1.0), ("우주 ETF", 0.9)):
+            material.quote(section, name, change, "ETF")
+        theme = lambda name, *members: {"name": f"{name} ETF", "label": name, "times": None, "why": "수익률 상위", "members": [list(m) for m in members]}
+        section["themes"] = [theme("비트코인", ("비자", 9.0)), theme("인도"), theme("소프트웨어", ("오라클", 6.7)), theme("은행", ("세일즈포스", 5.0)), theme("우주", ("일라이 릴리", 5.0))]
+        item = {"names": ["일라이 릴리"], "up": True, "reason": "UBS의 최선호주 제시", "sources": [], "theme": "우주 ETF"}
+        lines = structured._by_theme(section, {"reasons": [item]})
+        self.assertEqual([line.split("]")[0] for line in lines[:3]], ["• [비트코인 +5.36%", "• [소프트웨어 +1.25%", "• [은행 +1.00%"])
+        self.assertEqual(lines[3:], ["• UBS의 최선호주 제시에 일라이 릴리(+1.55%) 상승"])  # the fourth's reason is not lost
+
+    def test_a_rising_stock_is_not_put_under_a_falling_etf(self):
+        lines = self.daily({**reason(["일라이 릴리"], "up", "UBS의 2027년 최선호주 제시", "UT1"), "theme": "메모리 ETF"})
+        self.assertIn("• [메모리 DRAM -1.27%] 구성 종목 마이크론 테크놀로지(-1.41%) 하락", lines)
+        self.assertIn("• UBS의 2027년 최선호주 제시에 일라이 릴리(+1.55%) 상승", lines)
 
     def test_holdings_survive_a_failed_read(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(etf_holdings, "KEPT", Path(folder) / "logs" / "h.json"), contextlib.redirect_stdout(io.StringIO()):

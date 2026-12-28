@@ -218,23 +218,17 @@ def ranked(funds: list[Fund], key, highest: bool) -> list[Fund]:
     return picked
 
 
-LEAD = 3  # of each list, for the stock review
+LEAD = 5  # at each end; the stock review shows the first three it has stocks to write about
 NO_STOCKS = {"USO", "UNG", "GLD", "SLV"}  # and every bond fund: there is no stock to write about
 
 
-def leading(funds: list[Fund]) -> list[tuple[Fund, list[str]]]:
-    """The funds the stock review is built around: top and bottom three by return, then by dollars
-    traded against their own average. A fund on two lists comes once, with both reasons."""
+def leading(funds: list[Fund]) -> list[tuple[Fund, str]]:
+    """The funds the stock review is built around: top and bottom by return. Dollars traded
+    choose none of them; they are only shown beside the name (decided 2026-12-28)."""
     pool = [f for f in funds if f.kind != "채권" and f.code not in NO_STOCKS]
-    traded = [f for f in pool if f.times is not None and f.average >= LIQUID]
-    found: dict[str, tuple[Fund, list[str]]] = {}
-    for label, group, key, highest in (
-        ("수익률 상위", pool, lambda f: f.change, True), ("수익률 하위", pool, lambda f: f.change, False),
-        ("거래대금 증감 상위", traded, lambda f: f.times, True), ("거래대금 증감 하위", traded, lambda f: f.times, False),
-    ):
-        for fund in ranked(group, key, highest)[:LEAD]:
-            found.setdefault(fund.code, (fund, []))[1].append(label)
-    return list(found.values())
+    top = ranked(pool, lambda f: f.change, True)[:LEAD]
+    bottom = [f for f in ranked(pool, lambda f: f.change, False)[:LEAD] if f not in top]
+    return [(f, "수익률 상위") for f in top] + [(f, "수익률 하위") for f in bottom]
 
 
 def _percent(change: float) -> str:

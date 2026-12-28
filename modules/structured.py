@@ -34,6 +34,7 @@ MOST = {"미국": 18, "한국": 10, "중국": 8, "홍콩": 8, "일본": 6, "대�
 NEAR = (120, 420)  # how far around a stock's name a Korean source may give the reason
 SHARED = 0.4  # share of the reason's words found there
 SHORT_TEXT = 200
+LEADING = 3  # ETFs at each end of the day
 HELD, WEIGHT, OTHERS = 0.5, 2.0, 7  # smallest move and weight of a held stock worth naming; reasons outside the leading ETFs
 SAME_LINE = 0.55  # two of our own sentences sharing this much say the same thing
 KINDS = ("지수", "업종", "종목", "ETF", "환율·상품")
@@ -69,7 +70,7 @@ RULES = """너는 증권사 애널리스트다. {title}에 쓸 내용을 재료�
 
 [figures] {figures}
 {words}"""
-THEME = """[theme] 미국의 종목 리뷰는 <주요 ETF>를 중심으로 쓴다. 오늘 수익률이 상·하위 3위 안에 든 ETF 가 먼저이고, 거래대금 증감이 상·하위 3위 안에 든 ETF 가 그다음이다.
+THEME = """[theme] 미국의 종목 리뷰는 <주요 ETF>를 중심으로 쓴다. 오늘 수익률 상위와 하위이고, 먼저 적힌 것일수록 크게 움직였다.
 - reasons 는 <주요 ETF>에 적힌 순서대로, 그 ETF 에 속하는 종목의 이유를 하나 이상씩 찾는다. 그다음에 <거래대금 TOP10> 종목의 이유, 그다음에 크게 움직인 종목의 이유를 쓴다.
 - flow 는 1~2개만. ETF 의 등락은 표에 있으니 나열하지 않는다.
 - theme: 그 종목들이 속한 업종·테마를 가장 잘 나타내는 이름 하나를 시세표의 ETF·업종 이름에서 골라 적힌 그대로 쓴다. <주요 ETF>에 맞는 것이 있으면 그것을 쓰고, 둘 이상이면 먼저 적힌 것을 쓴다. 맞는 것이 없으면 빈 문자열.
@@ -124,7 +125,7 @@ def prompt(review: dict) -> str:
             parts.append("\n<주요 ETF>")
             for theme in section["themes"]:
                 held = f" · 구성 종목 {', '.join(name for name, _ in theme['members'])}" if theme["members"] else ""
-                parts.append(f"{theme['name']} {section['quotes'][theme['name']]['change']:+.2f}% ({', '.join(theme['why'])}){held}")
+                parts.append(f"{theme['name']} {section['quotes'][theme['name']]['change']:+.2f}% ({theme['why']}){held}")
         if section["themes"]:
             parts.append("<거래대금 TOP10> " + ", ".join(section["leaders"]))
         fixed = "\n".join(section["before"]).split("\n" + etf_heading)[0].split("\n")
@@ -389,11 +390,14 @@ def _reason(item: dict, section: dict) -> str:
 def _by_theme(section: dict, kept: dict) -> list[str]:
     """The stock review around the leading ETFs: the reasons that belong to each, then the held stocks
     that did most to move it. Reasons that belong to none of them follow."""
-    lines, told = [], {n for item in kept["reasons"] for n in item["names"]}
-    leading = {t["name"] for t in section["themes"]}
+    lines, told, grouped, shown = [], {n for item in kept["reasons"] for n in item["names"]}, [], {}
     for theme in section["themes"]:
+        if shown.get(theme["why"], 0) >= LEADING:
+            continue
         change = section["quotes"][theme["name"]]["change"]
-        said = [_reason(item, section) for item in kept["reasons"] if item["theme"] == theme["name"]]
+        # "희토류 ETF -0.59%" is not the place for rare-earth stocks that rose: those stand on their own below
+        mine = [item for item in kept["reasons"] if item["theme"] == theme["name"] and item["up"] is (change > 0)]
+        said = [_reason(item, section) for item in mine]
         moved = [  # weight x change, on the side the fund went
             name for name, weight in sorted(theme["members"], key=lambda m: -abs(m[1] * section["quotes"][m[0]]["change"]))
             if name not in told and weight >= WEIGHT and section["quotes"][name]["change"] * change > 0 and abs(section["quotes"][name]["change"]) >= HELD
@@ -401,11 +405,13 @@ def _by_theme(section: dict, kept: dict) -> list[str]:
         if moved:
             told |= set(moved)
             said.append(f"{'그 밖의 ' if said else ''}구성 종목 {', '.join(show(n, section) for n in moved)} {'상승' if change > 0 else '하락'}")
-        if said:
+        if said:  # one with nothing to say gives its place to the next
+            shown[theme["why"]] = shown.get(theme["why"], 0) + 1
+            grouped += mine
             traded = f", 거래대금 {theme['times']:.1f}배" if theme["times"] else ""
             lines.append(f"• [{theme['label']} {change:+.2f}%{traded}] {'. '.join(said)}")
     kept["told"] = sorted(told)
-    others = [item for item in kept["reasons"] if item["theme"] not in leading]
+    others = [item for item in kept["reasons"] if item not in grouped]
     others.sort(key=lambda item: not set(item["names"]) & set(section["leaders"]))  # the most traded first
     return lines + [f"• {_reason(item, section)}" for item in others[:OTHERS]]
 
