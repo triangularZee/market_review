@@ -65,6 +65,21 @@ def japan(date: str) -> dict[str, float]:
     return {TOPIX[key]: float(row["previousDayRatio"]) for key, row in rows.items() if key in TOPIX}
 
 
+def turnover(country: str, date: str) -> list[dict]:
+    """[{"label", "value"}]: what Shanghai and Shenzhen traded that day, added up from the quotes of their
+    indices. Papers give it for two exchanges or for all three, and the model once put one under the
+    name of the other (12/28: 1.14조 for all three, 1.13조 for the two). [] when it cannot be read."""
+    if country != "중국":
+        return []
+    try:
+        lines = [line.split("~") for line in _get("https://qt.gtimg.cn/q=sh000001,sz399001").decode("gbk", "replace").split(";")]
+        amounts = [float(cells[37]) for cells in lines if len(cells) > 37 and cells[30][:8] == date.replace("-", "")]  # 만 위안
+    except (requests.RequestException, ValueError, IndexError) as exc:
+        print(f"[업종] {country} 거래대금 조회 실패: {type(exc).__name__}")
+        return []
+    return [{"label": "상해·심천 거래대금", "value": f"{sum(amounts) / 1e8:.2f}조 위안"}] if len(amounts) == 2 and min(amounts) > 0 else []
+
+
 SOURCES = {"중국": china, "홍콩": hong_kong, "일본": japan}
 
 

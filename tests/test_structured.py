@@ -360,7 +360,8 @@ class FormatTest(unittest.TestCase):
         indicators = pd.DataFrame([{"종목명": n, "코드": "", "현재가": level, "전일대비": "", "등락률(%)": change, "분류": "해외지수(중국)"} for n, change, level in
                                    (("상해종합", "-0.11", "3553.67"), ("심천종합", "-0.42", "1953.23"), ("CSI300", "-0.07", "3899.96"))])
         frame = pd.DataFrame([{"종목명": "한무기", "심볼": "688256", "영문명": "", "등락률": -1.64, "거래대금": 5.0}])
-        with patch.object(material.asia_sectors, "fetch", return_value={"전자": -0.97, "은행": 0.2}):
+        turnover = [{"label": "상해·심천 거래대금", "value": "1.13조 위안"}]
+        with patch.object(material.asia_sectors, "fetch", return_value={"전자": -0.97, "은행": 0.2}), patch.object(material.asia_sectors, "turnover", return_value=turnover):
             china = material.asia_section("중국", {"global_indicators": indicators, "markets": {"상해(후강통)": frame, "심천(선강통)": frame}}, None, "2026-12-28")
         listed = pd.DataFrame([{"종목명": "台積電", "종가": "2110", "등락": "0", "거래대금": 8e10}])
         listed.attrs.update(taiex={"value": "38040.02", "change_pct": "2.06", "date": "2026-12-28"}, flows={"외국인": 253.0, "투신": -27.1, "3대 법인 합계": 246.6})
@@ -369,7 +370,7 @@ class FormatTest(unittest.TestCase):
             taiwan = material.asia_section("대만", {"global_indicators": pd.DataFrame(), "markets": {"대만": listed}}, None, "2026-12-28")
         text = self.text([china, taiwan])
         self.assertEqual(self.heads(text), self.HEADS["중국"] + self.HEADS["대만"])
-        self.assertIn("\n[중국]\n<한 줄 평>\n- 첫 문장\n- 둘째 문장\n\n주요 지수:\n• 상해종합 -0.11%(3,553.67) | 심천종합 -0.42%(1,953.23) | CSI300 -0.07%(3,899.96)\n• 과창50 -1.83%\n\n"
+        self.assertIn("\n[중국]\n<한 줄 평>\n- 첫 문장\n- 둘째 문장\n\n주요 지수:\n• 상해종합 -0.11%(3,553.67) | 심천종합 -0.42%(1,953.23) | CSI300 -0.07%(3,899.96)\n• 과창50 -1.83% | 상해·심천 거래대금 1.13조 위안\n\n"
                       "상승/하락 섹터\n• 상승: 은행(+0.20%)\n• 하락: 전자(-0.97%)\n\n상해 거래대금 TOP10: 한무기(-1.64%)\n심천 거래대금 TOP10: 한무기(-1.64%)\n\nDaily Review\n", text)
         self.assertIn("• TAIEX +2.06%(38,040.02)\n• 수급: 외국인 +253.0억 대만달러, 투신 -27.1억 대만달러(3대 법인 합계 +246.6억 대만달러)\n\n상승/하락 섹터\n• 상승: 광전(+0.97%)\n• 하락: 반도체(-0.34%)\n\n거래대금 TOP10: TSMC(0.00%)", text)
 
@@ -484,6 +485,18 @@ class AsiaTest(unittest.TestCase):
         self.assertEqual(why, ["위에 실린 금액을 되풀이"] * 2)
         self.assertEqual(lines[0], "• 3,300개 종목 하락, 투자 919억 엔 계획에 설비주 강세")
 
+    def test_turnover_added_up_by_the_code_stands_alone(self):
+        whole = {"title": "t", "date": "2026-12-28", "sections": [self.section() | {"figures": [{"label": "상해·심천 거래대금", "value": "1.13조 위안"}]}]}
+        line = lambda text: {"text": text, "up": [], "down": [], "sources": ["JS1"]}
+        kept, out = structured.verify(self.answer(
+            figures=[{"label": "시장 전체 거래대금", "value": "1.14조 위안", "sources": ["JS1"]}, {"label": "시험지수", "value": "77", "sources": ["JS1"]}],
+            flow=[line("거래대금 1.14조 위안으로 위축"), line("규제 우려에 설비주 약세")],
+        ), whole)
+        text = structured.render(kept, whole)
+        self.assertIn("• 지수 -0.49%\n• 시험지수 77 | 상해·심천 거래대금 1.13조 위안\n", text)
+        self.assertNotIn("1.14", text)
+        self.assertIn("상해·심천 거래대금 1.13조 위안", structured.prompt(whole).split("\n<이미 실리는 줄>")[1].split("\n")[0])
+
     def test_a_reason_needs_something_that_happened(self):
         lines, why = self.lay(reasons=[self.why("큰전자", False, "관련주 동반 약세", "없음"), self.why("큰은행", True)])
         self.assertEqual((why, len([x for x in lines if x.startswith("•") and "신제품" in x])), (["구체적인 일이 없음"], 1))
@@ -541,6 +554,14 @@ class SectorTest(unittest.TestCase):
             self.assertEqual(asia_sectors.fetch("일본", "2026-12-29"), {})
         with patch.object(asia_sectors, "_get", side_effect=requests.ConnectionError), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(asia_sectors.fetch("일본", "2026-12-28"), {})
+            self.assertEqual(asia_sectors.turnover("중국", "2026-12-28"), [])
+
+    def test_turnover_is_the_two_exchanges_of_that_day(self):
+        row = lambda day, amount: "~".join(["v", "指数", "000001"] + ["0"] * 27 + [f"{day}161427"] + ["0"] * 6 + [amount, "0"])
+        for days, shown in ((("20261228", "20261228"), [{"label": "상해·심천 거래대금", "value": "1.13조 위안"}]), (("20261228", "20261225"), [])):
+            with patch.object(asia_sectors, "_get", return_value=";".join(map(row, days, ("52052846", "61408272"))).encode("gbk")):
+                self.assertEqual(asia_sectors.turnover("중국", "2026-12-28"), shown)
+                self.assertEqual(asia_sectors.turnover("홍콩", "2026-12-28"), [])
 
 
 class ModelTest(unittest.TestCase):

@@ -13,6 +13,7 @@ A review is {"title", "date", "sections": [...]}. A section holds one country:
   funds    (Korea) ETFs the sources name; the Korean review does not write about them
   leaders  the most traded stocks, to mention when nothing explains a large move
   top      (not US) the TOP10, whose reasons come first
+  figures  (China) amounts the code adds up itself, printed right under the indices
 Everything is plain JSON, so a day can be saved and replayed (main.py --save-dir).
 """
 
@@ -64,7 +65,7 @@ def plain(name: str) -> str:
 
 
 def new_section(country: str, date: str = "") -> dict:
-    return {"country": country, "date": date, "quotes": {}, "alias": {}, "sources": {}, "before": [], "themes": [], "funds": [], "leaders": [], "top": []}
+    return {"country": country, "date": date, "quotes": {}, "alias": {}, "sources": {}, "before": [], "themes": [], "funds": [], "leaders": [], "top": [], "figures": []}
 
 
 def number(value) -> float | None:
@@ -455,6 +456,7 @@ def asia_section(country: str, data: dict, doc: dict | None, date: str, stories:
     line = other._country_index_line(country, indicators, taiex)
     section["before"] = ["주요 지수:"] + ([line.replace("- 주요 지수: ", "• ")] if line else [])
     tops, sectors, by_code, listed = [], asia_sectors.fetch(country, date), {}, {}
+    section["figures"] = asia_sectors.turnover(country, date)
     for market, frame in frames.items():
         if not isinstance(frame, pd.DataFrame) or frame.empty:
             continue

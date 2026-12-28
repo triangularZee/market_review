@@ -154,6 +154,7 @@ def prompt(review: dict) -> str:
             parts.append("<거래대금 TOP10> " + ", ".join(section["leaders"]))
         fixed = "\n".join(section["before"]).split("\n" + etf_heading)[0].split("\n")
         listed = [line.lstrip("•- ") for line in fixed[1:] if line and "TOP10" not in line]
+        listed += [f"{f['label']} {f['value']}" for f in section.get("figures") or ()]
         parts.append("\n<이미 실리는 줄> " + " / ".join(listed) + "\n\n<재료>")
         for key, item in section["sources"].items():
             about = f" ({', '.join(item['about'])})" if item["about"] else ""
@@ -377,8 +378,8 @@ class Check:
         label, value, keys = str(item.get("label", "")).strip(), str(item.get("value", "")).strip(), self.sources(item)
         if not keys or not label or not _numbers(value):
             return self.drop("숫자", "재료 번호나 값이 없음", f"{label} {value}")
-        if self.name(label):
-            return None  # the table already has it
+        if self.name(label) or "거래대금" in label and self.section.get("figures"):
+            return None  # the table already has it, or the code adds it up itself
         if re.search(r"순매도|순유출", label):  # "순매도 -4억" would be a purchase
             value = value.lstrip("-−")
         missing = {n for n in _numbers(value) if not any(n in s or s in n and "." in s for s in _source_numbers(self.text_of(keys)))}
@@ -407,7 +408,7 @@ def verify(answer: dict, review: dict) -> tuple[list[dict], list[dict]]:
         })
         bare = lambda item: re.sub(r"\{[^{}]*\}", "", item["text"])  # two lines may be about the same names
         for item in list(kept[-1]["flow"]):
-            if _told_above(bare(item), kept[-1]["figures"]):
+            if _told_above(bare(item), kept[-1]["figures"] + (section.get("figures") or [])):
                 kept[-1]["flow"].remove(item)
                 check.drop("흐름", "위에 실린 금액을 되풀이", item["text"])
         said_already = [bare(item) for item in kept[-1]["summary"]]
@@ -521,8 +522,9 @@ def render(kept: list[dict], review: dict) -> str:
         lines += ["", f"[{section['country']}]"] if len(review["sections"]) > 1 else [""]
         lines += ["<한 줄 평>", *(f"- {_filled(item['text'], section, summary)}" for item in part["summary"])] if part["summary"] else []
         before = list(section["before"])
-        if part["figures"]:  # right under the indices
-            before[2:2] = ["• " + " | ".join(f"{f['label']} {f['value']}" for f in part["figures"])]
+        figures = part["figures"] + (section.get("figures") or [])
+        if figures:  # right under the indices
+            before[2:2] = ["• " + " | ".join(f"{f['label']} {f['value']}" for f in figures)]
         lines += ["", *before, "", "Daily Review"]
         us, above = section["country"] == "미국", ""
         if not us:  # a stock with a line of its own below gets its change there
