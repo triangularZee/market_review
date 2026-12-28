@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import re
 import tempfile
 import unittest
 from datetime import datetime
@@ -440,6 +441,89 @@ class ThemeTest(unittest.TestCase):
                 self.assertEqual(etf_holdings.fetch(["IGV", "IBIT"]), {"IGV": [["MSFT", 8.6]]})
             with patch.object(etf_holdings, "_session", side_effect=requests.ConnectionError):
                 self.assertEqual(etf_holdings.fetch(["IGV", "BOTZ"]), {"IGV": [["MSFT", 8.6]]})
+
+
+class AsiaTest(unittest.TestCase):
+    """What the first real answers for Asia showed (12/29), each with what must still pass."""
+
+    def section(self):
+        section = material.new_section("일본", "2026-12-28")
+        for name, change, line in (("큰전자", -3.24, "반도체"), ("큰은행", 1.09, "은행"), ("작은제약", -14.99, "제약"), ("낯선기계", 6.9, "석유장비"), ("조용한곳", 2.5, "")):
+            material.quote(section, name, change, "종목", industry=line)
+        material.quote(section, "반도체 업종", -0.34, "업종", also=("반도체",))
+        material.source(section, "S", "종목 기사", "半導体規制への懸念 売買代金は5.1兆円 1.14조 1.13조 919억 77 3,300", about=["큰전자", "낯선기계"])
+        section |= {"before": ["주요 지수:", "• 지수 -0.49%"], "leaders": ["큰전자", "큰은행"], "top": ["큰전자", "큰은행"]}
+        return section
+
+    def answer(self, **parts):
+        return {"sections": [{"country": "일본", "summary": [], "flow": [], "reasons": [], "sectors": [], "figures": []} | parts]}
+
+    def why(self, name, up, text="신제품 공개", event="신제품·기술·임상"):
+        return {"names": [name], "direction": "up" if up else "down", "reason": text, "stated": True, "event": event, "sources": ["JS1"]}
+
+    def lay(self, **parts):
+        whole = {"title": "t", "date": "2026-12-28", "sections": [self.section()]}
+        kept, out = structured.verify(self.answer(**parts), whole)
+        return structured.render(kept, whole).split("Daily Review\n")[1].splitlines(), [x["why"] for x in out]
+
+    def test_the_most_traded_come_first_then_the_largest_moves(self):
+        lines, _ = self.lay(reasons=[self.why("조용한곳", True), self.why("작은제약", False), self.why("큰은행", True), self.why("낯선기계", True), self.why("큰전자", False)])
+        self.assertEqual([re.search(r"에 (\S+)\(", line)[1] for line in lines[:5]], ["큰전자", "큰은행", "작은제약", "낯선기계", "조용한곳"])
+
+    def test_the_market_and_the_stocks_stand_apart(self):
+        flow = {"text": "수출규제 우려에 {큰전자}와 {반도체 업종} 약세", "up": [], "down": [], "sources": ["JS1"]}
+        lines, _ = self.lay(flow=[flow], reasons=[self.why("큰전자", False)], sectors=[{"name": n, "direction": "down", "sources": ["JS1"]} for n in ("태양광", "수출규제")])
+        self.assertEqual(lines[:4], ["• 수출규제 우려에 큰전자와 반도체 업종(-0.34%) 약세", "", "특징 종목", "• 신제품 공개에 큰전자(-3.24%) 하락"])
+        self.assertEqual(lines[-1], "• 그 밖의 업종: 태양광 약세")  # the other one is told above
+        self.assertNotIn("특징 종목", self.lay(reasons=[self.why("큰전자", False)])[0])  # nothing to set it apart from
+
+    def test_an_amount_shown_above_is_not_said_again(self):
+        figures = [{"label": "시장 전체 거래대금", "value": "1.14조 엔", "sources": ["JS1"]}]
+        line = lambda text: {"text": text, "up": [], "down": [], "sources": ["JS1"]}
+        lines, why = self.lay(figures=figures, flow=[line("거래대금 1.13조 엔으로 위축"), line("규제 우려에 자금 1.14조 엔 이탈"), line("3,300개 종목 하락, 투자 919억 엔 계획에 설비주 강세")])
+        self.assertEqual(why, ["위에 실린 금액을 되풀이"] * 2)
+        self.assertEqual(lines[0], "• 3,300개 종목 하락, 투자 919억 엔 계획에 설비주 강세")
+
+    def test_a_reason_needs_something_that_happened(self):
+        lines, why = self.lay(reasons=[self.why("큰전자", False, "관련주 동반 약세", "없음"), self.why("큰은행", True)])
+        self.assertEqual((why, len([x for x in lines if x.startswith("•") and "신제품" in x])), (["구체적인 일이 없음"], 1))
+
+    def test_two_companies_with_reasons_of_their_own_are_not_one_reason(self):
+        section = self.section()
+        material.source(section, "S", "종목 기사", "A", about=["큰은행"])       # JS2
+        material.source(section, "S", "종목 기사", "B", about=["낯선기계"])     # JS3
+        material.source(section, "S", "종목 기사", "C", about=["큰은행", "낯선기계"])  # JS4
+        material.source(section, "R", "종목 기사", "both, unnamed")            # JR1
+        for sources, whole in ((["JS2", "JS3"], False), (["JS2", "JS3", "JR1"], True), (["JS2"], True), (["JS2", "JS3", "JS4"], True)):
+            check = structured.Check(section, "2026-12-28")
+            names = ["큰은행", "낯선기계"]
+            self.assertEqual(bool(check.reason(self.why("큰은행", True) | {"names": names, "sources": sources})), whole, sources)
+
+    def test_numbers_as_each_language_writes_them(self):
+        numbers = structured._source_numbers("保有割合が９．２２％から１０．２％に、10－12月期の目標。盤中震盪逾千點。7-9月期、第3四半期、３０億円")
+        self.assertLessEqual({"9.22", "10.2", "4", "1000", "3", "30"}, numbers)
+        self.assertEqual({"1000", "100", "10000"} & structured._source_numbers("2千点、百貨店、千葉、万科、3万人、2027年1月期"), set())
+        self.assertIn("2000", structured._source_numbers("2千点"))
+        section = self.section()
+        material.source(section, "R", "종목 기사", "上限を６９万４０００株、または１０億円")
+        new = structured.Check(section, "2026-12-28").new_numbers
+        self.assertEqual(new("최대 69만4천 주·10억 엔 매입", ["JR1"]), set())
+        self.assertTrue(new("최대 69만5천 주 매입", ["JR1"]))
+        material.source(section, "R", "종목 기사", "Bitcoin rose above $49,000")
+        new = structured.Check(section, "2026-12-28").new_numbers
+        self.assertEqual(new("비트코인 4만 9천 달러 상회", ["JR2"]), set())
+        self.assertTrue(new("비트코인 5만 9천 달러 상회", ["JR2"]))
+        figure = structured.Check(section, "2026-12-28").figure
+        self.assertEqual([figure({"label": label, "value": "-919억 엔", "sources": ["JS1"]})["value"] for label in ("본토 자금 순매도", "본토 자금 순매수")], ["919억 엔", "-919억 엔"])
+
+    def test_only_asia_is_asked_for_more(self):
+        asia = structured.prompt({"title": "t", "sections": [self.section()]})
+        for part in ("[아시아에서 더 지킬 것]", "私有化=비공개화", "小汽車·乘用车=승용차", "工业母机·工業母機=공작기계", "큰전자 -3.24% [반도체]", "낯선기계 +6.90% [석유장비]"):
+            self.assertIn(part, asia)
+        self.assertIn("작은제약 -14.99% |", asia)  # no story names it, so its line of business is not needed
+        us, fields = structured.prompt(review()), lambda c: structured.schema([c])["properties"]["sections"]["items"]["properties"]["reasons"]["items"]["properties"]
+        self.assertNotIn("아시아", us)
+        self.assertEqual([("event" in fields(c)) for c in ("미국", "한국", "일본")], [False, False, True])
 
 
 class SectorTest(unittest.TestCase):

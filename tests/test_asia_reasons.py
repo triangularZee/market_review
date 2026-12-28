@@ -29,7 +29,7 @@ class Reply:
 
 
 def stock(name, change, day=DAY, value=9e12):
-    return {"stockName": name, "fluctuationsRatio": str(change), "localTradedAt": f"{day}T15:30:00+09:00", "marketValueKrwRaw": str(value)}
+    return {"stockName": name, "industryCodeType": {"industryGroupKor": "음식료"}, "fluctuationsRatio": str(change), "localTradedAt": f"{day}T15:30:00+09:00", "marketValueKrwRaw": str(value)}
 
 
 def quiet(function, *args):
@@ -66,12 +66,12 @@ class JapanTest(unittest.TestCase):
             stories = quiet(reasons.fetch, "일본", DAY)
         self.assertEqual([p for _, p in read if "b" in p], [{"b": "n202612280763"}])
         pause.assert_called_once_with(3)  # what the site asks for between requests
-        self.assertEqual([(s["codes"], s["quotes"]) for s in stories], [(["2871"], {"2871": ("니치레이", 13.91)}), (["219A"], {})])
+        self.assertEqual([(s["codes"], s["quotes"]) for s in stories], [(["2871"], {"2871": ("니치레이", 13.91, "음식료")}), (["219A"], {})])
 
     def test_close_of_another_day_or_a_small_company_is_not_used(self):
         rows = {"1.T": stock("가", 1.0), "2.T": stock("나", 1.0, "2026-12-25"), "3.T": stock("다", 1.0, value=1e10), "4.T": ValueError("no json")}
         with patch.object(reasons, "_get", side_effect=lambda url, **_: Reply(rows[url.split("/")[-2]])):
-            self.assertEqual(reasons.closes({k[0]: k for k in rows}, DAY), {"1": ("가", 1.0)})
+            self.assertEqual(reasons.closes({k[0]: k for k in rows}, DAY), {"1": ("가", 1.0, "음식료")})
 
 
 class GreaterChinaTest(unittest.TestCase):
@@ -116,7 +116,7 @@ class GreaterChinaTest(unittest.TestCase):
                 patch.object(reasons, "_get", side_effect=lambda url, **_: Reply({"0763.HK": stock("ZTE", -4.1)}[url.split("/")[-2]])):
             hong_kong, china = quiet(reasons.fetch, "홍콩", DAY), quiet(reasons.fetch, "중국", DAY)
         self.assertEqual([s["text"] for s in hong_kong], ["港股異動丨乳製品股走低，消費情緒差", "港股異動 | 中興通訊(00763)跌超4% 發股攤薄"])  # the note could not be read
-        self.assertEqual(hong_kong[1]["quotes"], {"00763": ("ZTE", -4.1)})
+        self.assertEqual(hong_kong[1]["quotes"], {"00763": ("ZTE", -4.1, "음식료")})
         self.assertEqual([s["text"] for s in china], ["A股异动丨网安股走强，黑客攻击"])
 
     def test_nothing_breaks_when_a_source_is_down(self):
@@ -136,7 +136,7 @@ class SectionTest(unittest.TestCase):
         ]
         data = {"markets": {"대만": frame}, "movers": {"대만": {"movers": [{"name": "台積電", "change": -1.0, "articles": [
             {"title": "〈焦點股〉和碩大漲", "source": "Anue鉅亨"}, {"title": "台積電法說會", "source": "UDN"}]}], "market": []}}}
-        with patch.object(material, "taiwan_names", return_value={"和碩": "Pegatron"}), contextlib.redirect_stdout(io.StringIO()):
+        with patch.object(material, "taiwan_names", return_value={"和碩": "Pegatron", "업종:和碩": "컴퓨터·주변기기"}), contextlib.redirect_stdout(io.StringIO()):
             section = material.asia_section("대만", data, None, DAY, stories)
         stocks = {name: q["change"] for name, q in section["quotes"].items() if q["kind"] == "종목"}
         self.assertEqual({k: stocks[k] for k in ("Pegatron", "NAN JUEN")}, {"Pegatron": 5.01, "NAN JUEN": 9.97})
@@ -144,10 +144,11 @@ class SectionTest(unittest.TestCase):
         texts = [(item["text"], item["about"]) for item in section["sources"].values()]
         self.assertEqual([t for t, _ in texts], ["〈焦點股〉和碩大漲 — 車用", "和碩開會", "南俊漲停", "〈台股盤後〉收黑", "台積電法說會"])  # one of them told once
         self.assertEqual(texts[0][1], ["Pegatron"])
+        self.assertEqual((section["quotes"]["Pegatron"]["industry"], "industry" in section["quotes"]["NAN JUEN"]), ("컴퓨터·주변기기", False))
 
 
     def test_last_name_lists_stand_in_for_one_that_does_not_answer(self):
-        lists = {"openapi.twse": Reply([{"公司簡稱": "和碩", "英文簡稱": "Pegatron"}]), "tpex": Reply([{"CompanyAbbreviation": "南俊國際", "Symbol": "NAN JUEN"}])}
+        lists = {"openapi.twse": Reply([{"公司簡稱": "和碩", "英文簡稱": "Pegatron", "產業別": "25"}]), "tpex": Reply([{"CompanyAbbreviation": "南俊國際", "Symbol": "NAN JUEN", "SecuritiesIndustryCode": "5"}])}
         for reply in lists.values():
             reply.raise_for_status = lambda: None
 
@@ -157,7 +158,7 @@ class SectionTest(unittest.TestCase):
                 raise requests.ReadTimeout
             return lists[key]
 
-        both = {"和碩": "Pegatron", "南俊國際": "NAN JUEN"}
+        both = {"和碩": "Pegatron", "南俊國際": "NAN JUEN", "업종:和碩": "컴퓨터·주변기기", "업종:南俊國際": "기계"}
         with tempfile.TemporaryDirectory() as folder, patch.object(material, "NAMES_READ", Path(folder) / "logs" / "names.json"):
             for down in ((), ("tpex",), ("openapi.twse", "tpex")):
                 with patch.object(material.requests, "get", side_effect=lambda url, **k: get(url, down)):

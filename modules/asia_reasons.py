@@ -58,20 +58,20 @@ def _opening(text: str, most: int) -> str:
 
 
 def _story(tag: str, text: str, codes=(), quotes: dict | None = None, focus: bool = False) -> dict:
-    """codes: the stocks it is about. quotes: {code: (name, change)} for those the review may not know.
+    """codes: the stocks it is about. quotes: {code: (name, change, line of business)} for those the review may not know.
     focus: worth looking a stock up for, even one that is not among the most traded."""
     return {"tag": tag, "text": text, "codes": list(codes), "quotes": quotes or {}, "focus": focus}
 
 
-def closes(codes: dict[str, str], date: str, stated: dict[str, float] | None = None) -> dict[str, tuple[str, float]]:
-    """{code: (Korean name, change)} at that day's close for the larger companies. codes: {code: code at the
+def closes(codes: dict[str, str], date: str, stated: dict[str, float] | None = None) -> dict[str, tuple[str, float, str]]:
+    """{code: (Korean name, change, line of business)} at that day's close for the larger companies. codes: {code: code at the
     quote service}. stated: changes the article gives for the close; a different one is another day's."""
-    def one(code: str) -> tuple[str, float] | None:
+    def one(code: str) -> tuple[str, float, str] | None:
         try:
             row = _get(STOCK.format(codes[code])).json()
             name, change = str(row["stockName"]).strip(), float(row["fluctuationsRatio"])
             other_day = str(row["localTradedAt"])[:10] != date or stated and abs(change - stated[code]) >= 0.1
-            return None if other_day or not name or float(row["marketValueKrwRaw"]) < LARGE else (name, change)
+            return None if other_day or not name or float(row["marketValueKrwRaw"]) < LARGE else (name, change, str((row.get("industryCodeType") or {}).get("industryGroupKor") or ""))
         except (requests.RequestException, ValueError, KeyError, TypeError):
             return None
 

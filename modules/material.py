@@ -12,6 +12,7 @@ A review is {"title", "date", "sections": [...]}. A section holds one country:
   themes   (US) the ETFs the stock review is built around, with the stocks they hold
   funds    (Korea) ETFs the sources name; the Korean review does not write about them
   leaders  the most traded stocks, to mention when nothing explains a large move
+  top      (not US) the TOP10, whose reasons come first
 Everything is plain JSON, so a day can be saved and replayed (main.py --save-dir).
 """
 
@@ -42,9 +43,15 @@ HEADLINES, PER_OUTLET = 40, 8  # per country
 MOST_TRADED = "https://m.stock.naver.com/api/stocks/priceTop/{}"
 BASIC = "https://m.stock.naver.com/api/stock/{}/basic"
 NAMES_READ = Path(__file__).resolve().parents[1] / "logs" / "taiwan_names.json"
+TAIWAN_INDUSTRY = {  # the exchange's codes
+    "01": "시멘트", "02": "식품", "03": "플라스틱", "04": "섬유", "05": "기계", "06": "전선", "08": "유리·세라믹", "09": "제지", "10": "철강", "11": "고무",
+    "12": "자동차", "14": "건설", "15": "해운·항공", "16": "관광", "17": "금융", "18": "유통", "21": "화학", "22": "바이오·의료", "23": "전력·가스", "24": "반도체",
+    "25": "컴퓨터·주변기기", "26": "광전", "27": "통신장비", "28": "전자부품", "29": "전자유통", "30": "정보서비스", "31": "기타 전자", "32": "문화콘텐츠",
+    "33": "농업기술", "35": "친환경·에너지", "36": "디지털·클라우드", "37": "스포츠·레저", "38": "생활용품",
+}
 TAIWAN_NAMES = (  # official lists: company short name, English short name
-    ("https://openapi.twse.com.tw/v1/opendata/t187ap03_L", "公司簡稱", "英文簡稱"),
-    ("https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O", "CompanyAbbreviation", "Symbol"),
+    ("https://openapi.twse.com.tw/v1/opendata/t187ap03_L", "公司簡稱", "英文簡稱", "產業別"),
+    ("https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O", "CompanyAbbreviation", "Symbol", "SecuritiesIndustryCode"),
 )
 SECTOR_FUNDS = ("XLK", "XLC", "XLY", "XLP", "XLF", "XLRE.K", "XLV", "XLI", "XLB", "XLU", "XLE")
 SHORT = {"AMD(어드밴스드 마이크로 디바이시스)": "AMD", "제너럴 모터스 컴퍼니": "GM", "누": "누 홀딩스"}  # names too long to print beside a number
@@ -57,7 +64,7 @@ def plain(name: str) -> str:
 
 
 def new_section(country: str, date: str = "") -> dict:
-    return {"country": country, "date": date, "quotes": {}, "alias": {}, "sources": {}, "before": [], "themes": [], "funds": [], "leaders": []}
+    return {"country": country, "date": date, "quotes": {}, "alias": {}, "sources": {}, "before": [], "themes": [], "funds": [], "leaders": [], "top": []}
 
 
 def number(value) -> float | None:
@@ -65,7 +72,7 @@ def number(value) -> float | None:
     return None if pd.isna(found) else float(found)
 
 
-def quote(section: dict, name: str, change, kind: str, level: str = "", also=()) -> str | None:
+def quote(section: dict, name: str, change, kind: str, level: str = "", also=(), industry: str = "") -> str | None:
     """Add a name with its change; the same thing under another spelling becomes an alias."""
     full, change = str(name).strip(), number(change)
     if not plain(full) or change is None:
@@ -73,7 +80,7 @@ def quote(section: dict, name: str, change, kind: str, level: str = "", also=())
     name = SHORT.get(full) or (TAIL.sub("", full) if section["country"] == "미국" else full)
     known = section["alias"].get(plain(name))
     if not known:
-        section["quotes"][name] = {"change": round(change, 2), "kind": kind, "level": level}
+        section["quotes"][name] = {"change": round(change, 2), "kind": kind, "level": level} | ({"industry": industry} if industry else {})
         known = name
     for spelling in (name, full, *also):
         if len(plain(spelling)) >= 2:
@@ -290,6 +297,7 @@ def korea_section(data: dict, doc: dict | None, date: str) -> dict:
     for name, code in wanted.items():
         quote(section, name, changes.get(code), "종목", also=also.get(name, ()))
     section["leaders"] = [name for name, q in section["quotes"].items() if q["kind"] == "종목"]
+    section["top"] = [name for name in traded if name in section["quotes"]][:10]
     headlines(section, [a for articles in (data.get("headlines") or {}).values() for a in articles], korea.KOREA_PREFERRED_SOURCES, date)
     movers = {n: {"english": n, "code": "", "change": q["change"]} for n in section["leaders"] if abs((q := section["quotes"][n])["change"]) >= 2}
     for name, articles in stock_headlines.fetch(movers, date, "한국").items():
@@ -405,11 +413,14 @@ def taiwan_names() -> dict[str, str]:
     except (OSError, ValueError):
         names = {}
     before = dict(names)
-    for url, local, english in TAIWAN_NAMES:
+    for url, local, english, industry in TAIWAN_NAMES:
         try:
             response = requests.get(url, headers=quote_check.HEADERS, timeout=15)
             response.raise_for_status()
-            names.update({str(x[local]).strip(): str(x[english]).strip() for x in response.json() if str(x.get(english, "")).strip()})
+            rows = response.json()
+            names.update({str(x[local]).strip(): str(x[english]).strip() for x in rows if str(x.get(english, "")).strip()})
+            # kept in the same list under a key no company can have
+            names.update({f"업종:{str(x[local]).strip()}": kind for x in rows if (kind := TAIWAN_INDUSTRY.get(str(x.get(industry, "")).strip().zfill(2)))})
         except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
             print(f"[재료] 대만 영문 이름 조회 실패: {type(exc).__name__}, 지난 목록 {len(before)}개를 씀")
     if names != before:
@@ -427,7 +438,11 @@ def asia_section(country: str, data: dict, doc: dict | None, date: str, stories:
 
     def display(name) -> str:
         shown = other._display_name(name)
-        return official.get(shown, shown) if shown == str(name).strip() else shown
+        shown = official.get(shown, shown) if shown == str(name).strip() else shown
+        return shown if re.search(r"[가-힣]", shown) else re.sub(r"\s+Co\.?,? Ltd\.?(?: Class [A-Z])?$", "", shown)
+
+    def line_of(name, given="") -> str:
+        return str(given or "").strip() or official.get(f"업종:{str(name).strip()}", "")
 
     indicators, frames = data.get("global_indicators"), {m: (data.get("markets") or {}).get(m) for m in other.COUNTRY_MARKETS[country]}
     taiex = next((frame.attrs["taiex"] for frame in frames.values() if isinstance(frame, pd.DataFrame) and frame.attrs.get("taiex")), None)
@@ -449,13 +464,14 @@ def asia_section(country: str, data: dict, doc: dict | None, date: str, stories:
         if column:
             table = table.assign(_value=table[column].map(lambda v: number(v) or 0.0)).sort_values("_value", ascending=False, kind="stable")
         names = [
-            quote(section, display(row["종목명"]), row["_change"], "종목", also=(row["종목명"], row.get("영문명", "")))
+            quote(section, display(row["종목명"]), row["_change"], "종목", also=(row["종목명"], row.get("영문명", "")), industry=line_of(row["종목명"], row.get("업종")))
             for _, row in table.head(100).iterrows()
         ]
         by_code.update({str(row.get("심볼") or row.get("종목코드") or ""): name for name, (_, row) in zip(names, table.head(100).iterrows()) if name})
         listed.update(frame.attrs.get("listed") or {})
         shown = [n for n in names if n][: other.TOP_COUNT]
         section["leaders"] += shown
+        section["top"] = section["leaders"]
         label = {"상해(후강통)": "상해 ", "심천(선강통)": "심천 "}.get(market, "")
         if shown:
             tops.append(f"{label}거래대금 TOP{other.TOP_COUNT}: " + ", ".join(show(n, section) for n in shown))
@@ -474,13 +490,13 @@ def asia_section(country: str, data: dict, doc: dict | None, date: str, stories:
         about = []
         for code in story["codes"]:
             if code not in by_code:
-                name, change = story["quotes"].get(code) or ("", None)
+                name, change, *given = story["quotes"].get(code) or ("", None)
                 if not name and code in listed and story["focus"]:
                     name, close, moved = listed[code][0], number(listed[code][1]), number(listed[code][2])
                     change = 100 * moved / (close - moved) if close and moved is not None and close != moved else None
                 shown = display(name) if name else ""
                 # without a name our readers can read, it is not written about
-                by_code[code] = quote(section, shown, change, "종목", also=(name,)) if shown and not re.search(r"[\u4e00-\u9fff]", shown) else None
+                by_code[code] = quote(section, shown, change, "종목", also=(name,), industry=line_of(name, *given)) if shown and not re.search(r"[\u4e00-\u9fff]", shown) else None
             about.append(by_code[code])
         if story["codes"] and not any(about):
             continue  # about a stock whose close is not known: nothing could be written about it
