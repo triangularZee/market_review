@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import os
 import tempfile
@@ -6,6 +8,8 @@ import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
+
+import pandas as pd
 
 from gemini_reporter import build_prompt
 from modules import telegram_digest as td
@@ -131,6 +135,36 @@ class DigestTest(unittest.TestCase):
         ticks = [{"localDateTime": f"20261221{at}00", "currentPrice": p} for at, p in (("1530", 100.0), ("1630", 110.0))]
         late = self.quote("000660", "112", "12", stockExchangeType={"endTime": "1630"})
         self.assertEqual(self.changes([late], {"000660": ticks}), {"000660": "+10.00%"})
+
+    def test_after_hours_market_does_not_move_the_close(self):
+        """At 18:10 the quote names the after-hours market's end: 12/28 SK하이닉스 went out as -4.67%, not -3.74%."""
+        ticks = [{"localDateTime": f"20261228{at}00", "currentPrice": p} for at, p in
+                 (("1530", 1134000.0), ("1539", 1134000.0), ("1809", 1123000.0))]
+        open_late = self.quote("000660", "1,123,000", "-55,000", day="2026-12-28", stockExchangeType={"endTime": "2000"})
+        self.assertEqual(self.changes([open_late], {"000660": ticks}, date="20261228"), {"000660": "-3.74%"})
+
+    def test_investor_tables_use_the_same_close(self):
+        from modules.korea import _top5_by_investor, use_official_changes
+
+        def frame(who, rows):
+            return pd.DataFrame([
+                {"일자": "20261228", "투자자": who, "종목명": n, "종목코드": c, "등락률": late, "순매수금액": won} for n, c, late, won in rows
+            ])
+
+        investor = {
+            "0780_kospi": pd.DataFrame([{"일자": "20261228"}]),
+            "0795_kospi_buy": frame("외인", [("SK하이닉스", "000660", "-4.67", 9e10), ("삼성전자", "005930", "-2.50", 8e10)]),
+            "0795_kospi_sell": frame("외인", [("LG전자", "066570", "-4.89", -9e10)]),
+        }
+        with patch.object(td, "fetch_changes", return_value={"000660": "-3.74%", "066570": "-4.39%"}) as asked:
+            use_official_changes(investor)
+        self.assertEqual(asked.call_args[0], (["000660", "005930", "066570"], "20261228"))
+        text = "\n".join(_top5_by_investor(investor))
+        self.assertIn("SK하이닉스(+900억원, -3.74%), 삼성전자(+800억원)", text)
+        self.assertIn("LG전자(-900억원, -4.39%)", text)
+        with patch.object(td, "fetch_changes", side_effect=ValueError), contextlib.redirect_stdout(io.StringIO()):
+            use_official_changes(investor)
+        self.assertNotIn("%", "\n".join(_top5_by_investor(investor)))
 
     def test_no_number_when_the_close_or_the_day_is_missing(self):
         quotes = [self.quote("000660", "100", "1"), self.quote("086390", "100", "1", day="2026-12-18")]

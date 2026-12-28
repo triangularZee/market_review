@@ -220,6 +220,31 @@ def _date_aligned(df: pd.DataFrame, target_date: str) -> pd.DataFrame:
     return df[dates == target_date].copy()
 
 
+def use_official_changes(investor: dict) -> None:
+    """The exchange's own table carries after-hours prices until the evening. For the rows the
+    review shows, take the change at the 15:30 close; one that cannot be read is left blank."""
+    from modules.telegram_digest import fetch_changes
+
+    date = _target_investor_date(investor)
+    frames = [
+        frame for key, frame in investor.items()
+        if key.startswith("0795_") and isinstance(frame, pd.DataFrame) and {"종목코드", "등락률", "투자자"} <= set(frame.columns)
+    ]
+    shown = {
+        str(code) for frame in frames
+        for part in (frame.head(5), frame[frame["투자자"] == "외인"].head(5)) for code in part["종목코드"]
+    }
+    if not date or not shown:
+        return
+    try:
+        changes = fetch_changes(sorted(shown), date)
+    except Exception as exc:  # noqa: BLE001  no number is better than an after-hours one
+        print(f"[korea] 종가 등락률 조회 실패: {type(exc).__name__}")
+        changes = {}
+    for frame in frames:
+        frame["등락률"] = [changes.get(str(code), "").rstrip("%") for code in frame["종목코드"]]
+
+
 def _top5_by_investor(investor: dict) -> list[str]:
     lines = []
     target_date = _target_investor_date(investor)
@@ -310,6 +335,7 @@ def collect(
             data["investor_error"] = str(exc)
         finally:
             _apply_naver_investor_fallback(data)
+            use_official_changes(data["investor"])
 
     # The dollar rate comes from the 15:30 close only; the bank table repeats the posted rate.
     data["global_indicators"] = use_seoul_close(
@@ -389,6 +415,7 @@ def summarize_for_prompt(data: dict, max_rows: int = 12) -> str:
                 compact = _date_aligned(value, _target_investor_date(investor))
                 if compact.empty:
                     continue
+                compact = compact.drop(columns=["현재가"], errors="ignore")  # after hours as well
             if key.startswith("2780_"):
                 compact = value.drop(columns=["전체_순매수"], errors="ignore")
             compact = format_prompt_dataframe(compact)

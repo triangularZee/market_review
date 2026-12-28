@@ -31,6 +31,10 @@ PRICE_MOVE = re.compile(
     r"주가|특징주|상한가|하한가|신고가|신저가"
     r"|(?:[가-힣A-Z]주|증시|지수|코스피|코스닥|종목)(?:가|는|은|이|도)?\s[^.•]{0,20}(?:강세(?!론)|약세|급등|급락|상승|하락|반등)(?!의| ?(?:전망|가능|기대))"
 )
+# When the regular session ends; 16:30 on the day of the college entrance exam. While the after-hours
+# market is open (15:40-20:00) the quote gives that market's end instead, and reviews written at
+# 18:10 took the price of that minute for the close (12/22-12/28).
+REGULAR_END = {"1530", "1630"}
 # A filing is shown when its stock moved this much (%); big ones (earnings, 10%+ of sales) need less.
 FILING_MOVE, FILING_MOVE_BIG = 3.0, 1.0
 FILINGS_MAX, FILINGS_LATER_MAX = 8, 4
@@ -166,7 +170,7 @@ def fetch_changes(codes: list[str], date: str) -> dict[str, str]:
             end = str((row.get("stockExchangeType") or {}).get("endTime") or "")
             if traded == date and now - moved > 0:
                 previous[str(row.get("itemCode"))] = (
-                    now - moved, end if re.fullmatch(r"\d{4}", end) else "1530"
+                    now - moved, end if end in REGULAR_END else "1530"
                 )
     with ThreadPoolExecutor(6) as pool:
         closes = dict(zip(previous, pool.map(lambda c: _official_close(c, date, previous[c][1]), previous)))
