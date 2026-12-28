@@ -133,6 +133,11 @@ class ReadersTest(unittest.TestCase):
         self.assertEqual(self.telegram.texts(C), ["시황 korea"])
         self.assertNotIn("나 다", "".join(self.telegram.notes()))
 
+    def test_a_start_noticed_late_still_counts(self):
+        self.telegram.unknown = {B}
+        with patch.object(readers.time, "sleep", side_effect=lambda _: self.telegram.unknown.clear()):
+            self.assertEqual([name for _, name in readers.ready()], ["가", "나 다", "라"])
+
     def test_the_owner_is_never_a_reader(self):
         os.environ["TELEGRAM_READERS"] = f"{OWNER}:본인,{A}:가"
         self.assertEqual(readers.listed(), [(A, "가")])

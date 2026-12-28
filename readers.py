@@ -109,13 +109,15 @@ def started(chat_id: int) -> bool:
 
 def ready() -> list[tuple[int, str]]:
     """The people on the list who can be written to."""
-    people = []
-    for chat_id, name in listed():
-        if started(chat_id):
-            people.append((chat_id, name))
-        else:
+    everyone = listed()
+    known = {chat_id for chat_id, _ in everyone if started(chat_id)}
+    if len(known) < len(everyone):
+        time.sleep(3)  # a bot that has been idle may need its first call to notice a new Start
+        known |= {chat_id for chat_id, _ in everyone if chat_id not in known and started(chat_id)}
+    for chat_id, name in everyone:
+        if chat_id not in known:
             print(f"[전달] {name}: 아직 봇에서 '시작'을 누르지 않아 보내지 않음")
-    return people
+    return [person for person in everyone if person[0] in known]
 
 
 def _rows() -> list[dict]:
