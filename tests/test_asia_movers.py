@@ -244,7 +244,7 @@ class TwoMessagesTest(unittest.TestCase):
     def test_one_failed_message_does_not_stop_the_other(self):
         sent = []
 
-        def publish(args, countries, context, digests, closed):
+        def publish(args, countries, context, digests, closed, people):
             if countries == ("중국", "홍콩"):
                 raise RuntimeError("503")
             sent.append(countries)

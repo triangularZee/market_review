@@ -9,8 +9,10 @@ Modules:
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 
+import readers
 from check_sent import record
 from gemini_reporter import generate_report, lines_not_in_note_style
 from modules import etf_flow, korea, other, report_guard, telegram_digest, us
@@ -91,6 +93,10 @@ def main() -> None:
     parser.add_argument("--no-krx", action="store_true", help="한국 KRX 수급 수집 제외")
     parser.add_argument("--no-news", action="store_true", help="한국 뉴스 수집 제외")
     parser.add_argument("--send-telegram", action="store_true", help="Telegram으로 전송")
+    parser.add_argument(
+        "--send-readers", action="store_true",
+        help="--send-telegram 과 함께: 본인에게 보낸 글을 수신 목록(TELEGRAM_READERS)에도 그대로 전송",
+    )
     parser.add_argument("--print-context", action="store_true", help="Gemini 입력 컨텍스트만 출력")
     parser.add_argument(
         "--report-date",
@@ -116,6 +122,8 @@ def main() -> None:
             for group in other.REPORT_GROUPS:
                 if closed >= set(group):
                     record("·".join(group), "휴장")
+
+    people = other_readers() if args.send_telegram and args.send_readers else []
 
     digests = {}
     if not args.no_digest:
@@ -143,7 +151,7 @@ def main() -> None:
     failed = None
     for countries, context in jobs:
         try:
-            publish(args, countries, context, digests, closed)
+            publish(args, countries, context, digests, closed, people)
         except Exception as exc:  # one message failing must not hold back the other
             if len(jobs) == 1:
                 raise
@@ -153,6 +161,19 @@ def main() -> None:
         raise SystemExit(1)
 
 
+def other_readers() -> list[tuple[int, str]]:
+    """Who else gets this run's reviews. A problem here never stops the owner's own review."""
+    try:
+        people = readers.ready()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[전달] 수신 목록 확인 실패, 본인에게만 보냄: {type(exc).__name__}: {exc}")
+        return []
+    if people:
+        # Bing's feed is for personal use only: off once other people read the review.
+        os.environ.setdefault("LOCAL_NEWS_BING", "0")
+    return people
+
+
 def closed_note(countries: tuple[str, ...] | None, closed: set[str]) -> str:
     """'[홍콩] 휴장' for the other half of an Asia message."""
     group = next((g for g in other.REPORT_GROUPS if countries and set(countries) <= set(g)), ())
@@ -160,7 +181,8 @@ def closed_note(countries: tuple[str, ...] | None, closed: set[str]) -> str:
 
 
 def publish(
-    args, countries: tuple[str, ...] | None, context: str, digests: dict, closed: set[str] = frozenset()
+    args, countries: tuple[str, ...] | None, context: str, digests: dict, closed: set[str] = frozenset(),
+    people: list[tuple[int, str]] = (),
 ) -> None:
     report = generate_report(context, args.region, args.report_date, countries)
     report = report_guard.check(telegram_digest.drop_copied_lines(report, list(digests.values())), context)
@@ -184,7 +206,13 @@ def publish(
         send_telegram(report)
         print("\n[telegram] sent")
         group = next((g for g in other.REPORT_GROUPS if countries and set(countries) <= set(g)), None)
-        record("·".join(group) if group else {"korea": "한국", "us": "미국"}.get(args.region, args.region), "발송")
+        label = "·".join(group) if group else {"korea": "한국", "us": "미국"}.get(args.region, args.region)
+        record(label, "발송")
+        if people:
+            try:
+                readers.deliver(report, label, people)
+            except Exception as exc:  # noqa: BLE001  the owner has the review; this must not undo that
+                print(f"[전달] 중단: {type(exc).__name__}: {exc}")
 
 
 if __name__ == "__main__":

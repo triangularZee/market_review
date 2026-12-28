@@ -38,7 +38,7 @@ LOCAL_TOPICS = {
 
 # Feeds with a summary: (outlet or None when the feed names it per item, url)
 # Bing's feed says "personal, non-commercial use in an RSS aggregator" only. The owner
-# chose to use it (2026-12-22); LOCAL_NEWS_BING=0 in .env turns it off, e.g. before
+# chose to use it (2026-12-22); LOCAL_NEWS_BING=0 turns it off, which main.py does when
 # sending the review to other people.
 _BING = "https://www.bing.com/news/search?q={}&format=rss&setmkt={}&qft=sortbydate%3d%221%22"
 SUMMARY_FEEDS = {

@@ -18,6 +18,7 @@ Keep secrets in `.env` or environment variables:
 GOOGLE_AI_API_KEY=...
 TELEGRAM_BOT_TOKEN=...
 TELEGRAM_CHAT_ID=...
+TELEGRAM_READERS=123456789:name,987654321:name   # optional, see "Other readers"
 ```
 
 Telegram variables are only required with `--send-telegram`.
@@ -43,7 +44,8 @@ primary model returns 404 or keeps failing with 429/5xx errors.
 
 Japan and Taiwan reviews also read local-language headlines
 (`modules/asia_local_news.py`). Japanese article summaries come from Bing News RSS,
-whose terms limit it to personal, non-commercial use. To turn that feed off:
+whose terms limit it to personal, non-commercial use. It turns itself off when a run also
+sends to other readers. To turn it off always:
 
 ```text
 LOCAL_NEWS_BING=0
@@ -68,11 +70,24 @@ day the review is written as before.
 ```text
 DIGEST=off                              # ignore the digest
 DIGEST_DIR=/srv/market_digest/outbox    # read-only shared folder, files kept 7 days
-DIGEST_GRADES=A,B                       # A only when other people receive the review
+DIGEST_GRADES=A,B                       # A only: leave out what no official source confirms
 ```
 
 ```bash
 python main.py --region korea --wait-digest 18:22 --save-dir out   # no --send-telegram: compare only
+```
+
+## Other readers
+
+With `--send-telegram --send-readers`, the text the owner has just received also goes, one to
+one and unchanged, to everyone in `TELEGRAM_READERS` (`readers.py`). A run without
+`--send-readers` never reaches them. A bot can only write to someone who pressed Start in it,
+so a person on the list gets nothing until then. The owner is told once when a delivery
+starts, stops working or works again; alerts never go to the readers.
+
+```bash
+python readers.py                                   # who is on the list, who pressed Start
+python readers.py --recall 한국 --day 2026-12-28      # delete a review from their chats (48 hours)
 ```
 
 ## Run
