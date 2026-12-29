@@ -32,14 +32,14 @@ from modules.stock_headlines import repeats
 
 SMALL = 1.0  # a stock that moved less is not explained
 LARGE = {"미국": 2.0, "한국": 5.0, "중국": 3.0, "홍콩": 3.0, "일본": 2.0, "대만": 3.0}  # moves worth a line without a reason
-MOST = {"미국": 18, "한국": 12, "중국": 12, "홍콩": 12, "일본": 12, "대만": 12}
+MOST = {"미국": 14, "한국": 12, "중국": 12, "홍콩": 12, "일본": 12, "대만": 12}
 SPARE = 2  # asked for beyond that in Asia, because some are left out by the checks
 NEAR = (120, 420)  # how far around a stock's name a Korean source may give the reason
 SHARED = 0.4  # share of the reason's words found there
 SHORT_TEXT = 200
 LEAST = 2  # lines a country must keep under Daily Review, besides its one-line view, to go out
 LEADING = 2  # ETFs at each end of the day in the stock review (two since 2026-12-29)
-HELD, WEIGHT, OTHERS = 0.5, 2.0, 12  # smallest move and weight of a held stock worth naming; lines for reasons outside those ETFs
+HELD, WEIGHT, OTHERS = 0.5, 2.0, 5  # smallest move and weight of a held stock worth naming; lines for reasons outside those ETFs
 COPIED = 12  # this many words in a row from a source is a copy, and the brokers' notes may not be passed on
 SAME_LINE = 0.55  # two of our own sentences sharing this much say the same thing
 KINDS = ("지수", "업종", "종목", "ETF", "환율·상품")
@@ -91,7 +91,7 @@ FOR_ASIA = """[아시아에서 더 지킬 것]
 EVENTS = ["실적", "수주·계약", "정책·규제", "증권사 의견", "지분·자사주·배당", "신제품·기술·임상", "원자재·환율·금리", "업황·수요", "사건·사고", "없음"]
 THEME = """[theme] 미국의 종목 리뷰는 <주요 ETF>를 중심으로 쓴다. 오늘 수익률 상위와 하위이고, 먼저 적힌 것일수록 크게 움직였다.
 - reasons 는 <주요 ETF>에 적힌 순서대로, 그 ETF 에 속하는 종목의 이유를 하나 이상씩 찾는다. 그다음에 <거래대금 TOP10> 종목의 이유, 그다음에 크게 움직인 종목의 이유를 쓴다.
-- flow 는 1~2개만. ETF 의 등락은 표에 있으니 나열하지 않는다.
+- flow 는 많아야 2개, 다른 칸에 없는 이야기만 쓴다: 종목으로 다룰 수 없는 천연가스·금·은·비트코인이나 해외 시장의 큰 움직임과 그 까닭. 지수의 등락과 장중 전개는 한 줄 평에, 섹터의 강약과 ETF 의 등락은 표에 있으니 쓰지 않는다. 없으면 빈 목록.
 - theme: 그 종목들이 속한 업종·테마를 가장 잘 나타내는 이름 하나를 시세표의 ETF·업종 이름에서 골라 적힌 그대로 쓴다. <주요 ETF>에 맞는 것이 있으면 그것을 쓰고, 둘 이상이면 먼저 적힌 것을 쓴다. 맞는 것이 없으면 빈 문자열.
 - 재료가 ETF 의 업종·테마 전체가 움직인 이유를 말했으면 names 에 그 ETF 이름을 적어도 된다.
 
@@ -102,6 +102,9 @@ FOR_US = """[macro] 금리, 달러, 유가, 오늘 나온 경제지표 가운데
   좋은 예: "12월 소비자신뢰지수 92.2로 예상치 하회", "10년물 금리는 5.01%로 보합권, 유가는 중동 불안에 급등"
 
 [미국에서 더 지킬 것]
+- 까닭이 같으면 업종이 달라도 한 항목의 names 에 함께 적는다. 예: 한 회사의 매출 부진 소식이 그 회사의 고객사, 협력사, 경쟁사를 함께 끌어내린 날. 같은 까닭을 여러 항목에 되풀이하지 않는다.
+- 묶는 종목마다 재료가 그 까닭을 말했어야 한다. 한 종목의 까닭을 옆 종목에 붙이지 않는다. 여러 업종을 묶은 항목의 theme 은 빈 문자열.
+- reason 에는 까닭 하나만 쓴다. 서로 다른 까닭을 "및"으로 이어 붙이지 않는다. 둘이면 더 직접적인 것을 고른다.
 - 등락이 1% 미만인 종목은 reasons 에 쓰지 않는다. 그 자리에는 더 크게 움직인 종목의 이유를 쓴다.
 - sectors 의 names: 재료가 그 업종의 예로 든 종목 가운데 시세표에 있는 것 모두. 오른 종목과 내린 종목이 섞여 있으면 그 업종은 적지 않는다.
 
@@ -269,6 +272,8 @@ class Check:
         cited = [self.section["sources"][key] for key in keys]
         if any((self.name(other) or other) == name for item in cited for other in item["about"]):
             return None  # searched for this stock, or checked to name it
+        if self.section["country"] == "미국":  # "IonQ slides on China chip law" is no reason for 리게티 (12/28)
+            cited = [item for item in cited if not item["about"] or re.search(r"[가-힣]", item["text"])]
         # Headlines say little each: one may give the reason and another the names.
         short = "\n".join(item["text"] for item in cited if len(item["text"]) < SHORT_TEXT)
         for body in [short, *(item["text"] for item in cited if len(item["text"]) >= SHORT_TEXT)]:
@@ -370,7 +375,7 @@ class Check:
         leading = [t["name"] for t in self.section["themes"]]
         if named in leading:
             return named
-        holds = [t["name"] for t in self.section["themes"] if any(member in names for member, _ in t["members"])]
+        holds = [t["name"] for t in self.section["themes"] if 2 * len({m for m, _ in t["members"]} & set(names)) >= max(len(names), 1)]
         if holds:
             return holds[0]
         return named if named and self.section["quotes"][named]["kind"] in {"ETF", "업종"} else ""
@@ -499,10 +504,8 @@ def _reason(item: dict, section: dict) -> str:
 
 def _grouped(section: dict, reasons: list[dict]) -> tuple[list[tuple[dict, list[dict], list[str]]], list[dict]]:
     """([(a leading ETF, its reasons, the held stocks that did most to move it)], the reasons that belong to none)."""
-    groups, inside, shown, told = [], [], {}, {n for item in reasons for n in item["names"]}
+    groups, inside, told = [], [], {n for item in reasons for n in item["names"]}
     for theme in section["themes"]:
-        if shown.get(theme["why"], 0) >= LEADING:
-            continue
         change = section["quotes"][theme["name"]]["change"]
         # "희토류 ETF -0.59%" is not the place for rare-earth stocks that rose: those stand on their own below
         mine = [item for item in reasons if item["theme"] == theme["name"] and item["up"] is (change > 0)]
@@ -510,11 +513,13 @@ def _grouped(section: dict, reasons: list[dict]) -> tuple[list[tuple[dict, list[
             name for name, weight in sorted(theme["members"], key=lambda m: -abs(m[1] * section["quotes"][m[0]]["change"]))
             if name not in told and weight >= WEIGHT and section["quotes"][name]["change"] * change > 0 and abs(section["quotes"][name]["change"]) >= HELD
         ][:3]
-        if mine or moved:  # one with nothing to say gives its place to the next
-            shown[theme["why"]] = shown.get(theme["why"], 0) + 1
-            told |= set(moved)
-            inside += mine
-            groups.append((theme, mine, moved))
+        if mine or moved:
+            groups.append((theme, mine, [] if mine else moved))
+    # Each end by return, but one with a reason goes before one that could only list its stocks (decided 2026-12-29).
+    chosen = [g for why in dict.fromkeys(g[0]["why"] for g in groups) for g in sorted((g for g in groups if g[0]["why"] == why), key=lambda g: not g[1])[:LEADING]]
+    groups = [g for g in groups if g in chosen]
+    for _, mine, _ in groups:
+        inside += mine
     others = [item for item in reasons if item not in inside]
     others.sort(key=lambda item: not set(item["names"]) & set(section["leaders"]))  # the most traded first
     return groups, others
@@ -527,7 +532,7 @@ def _by_theme(section: dict, kept: dict) -> list[str]:
     for theme, mine, moved in groups:
         change, said = section["quotes"][theme["name"]]["change"], [_reason(item, section) for item in mine]
         if moved:
-            said.append(f"{'그 밖의 ' if said else ''}구성 종목 {', '.join(show(n, section) for n in moved)} {'상승' if change > 0 else '하락'}")
+            said.append(f"구성 종목 {', '.join(show(n, section) for n in moved)} {'상승' if change > 0 else '하락'}")
         traded = f", 거래대금 {theme['times']:.1f}배" if theme["times"] else ""
         lines.append(f"• [{theme['label']} {change:+.2f}%{traded}] {'. '.join(said)}")
     kept["told"] = sorted({n for item in kept["reasons"] for n in item["names"]} | {n for _, _, moved in groups for n in moved})

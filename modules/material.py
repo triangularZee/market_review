@@ -190,7 +190,7 @@ def respelled(section: dict) -> None:
     for 써클 and 로얄 캐리비안 (로열캐리비안) were left out as being about no stock of ours (12/28)."""
     for written, said in named_in(section):
         tries = [name for name in quote_check._names(written) if len(plain(name)) >= 2]
-        if any(plain(name) in section["alias"] for name in tries):
+        if not tries or any(plain(name) in section["alias"] for name in tries):
             continue
         close = {}
         for listed, q in section["quotes"].items():
@@ -201,6 +201,29 @@ def respelled(section: dict) -> None:
         if len(close) == 1:  # two that fit would be a guess
             listed, name = close.popitem()
             section["alias"][plain(name)] = listed
+            continue
+        # 메타플랫폼(-1.06%) for 메타 -1.06%, HP엔터(-1.96%) for 휴렛패커드 엔터프라이즈 -1.96%: exactly the same
+        # change and a word in common that is not one of many names' (테크놀로지).
+        same = {}
+        for listed, q in section["quotes"].items():
+            if q["kind"] == "종목" and abs(q["change"] - said) < 0.005:
+                for word in listed.split():
+                    start = word[:2]
+                    if len(start) == 2 and start in plain(tries[-1]) and sum(start in n for n, x in section["quotes"].items() if x["kind"] == "종목") <= 5:
+                        same[listed] = tries[-1]
+        if len(same) == 1:
+            listed, name = same.popitem()
+            section["alias"][plain(name)] = listed
+
+
+def not_that_ticker(section: dict) -> None:
+    """MS(-0.62%) in a Korean post is Microsoft; the ticker MS is 모간스탠리 -0.42%. Two letters beside
+    another change do not name the stock of that ticker."""
+    for written, said in named_in(section):
+        short = plain(written.split()[-1]) if written.split() else ""
+        listed = section["alias"].get(short)
+        if re.fullmatch(r"[a-z]{1,2}", short) and listed and plain(listed) != short and abs(section["quotes"][listed]["change"] - said) > 0.1:
+            del section["alias"][short]
 
 
 def sector_lines(changes: dict[str, float]) -> list[str]:
@@ -406,6 +429,7 @@ def us_section(data: dict, doc: dict | None, date: str, quotes=None) -> dict:
     telegram(section, doc)
     respelled(section)
     _look_up(section, doc, quotes)
+    not_that_ticker(section)
     headlines(section, [a for articles in (data.get("headlines") or {}).values() for a in articles], us.US_PREFERRED_SOURCES, date)
     for name, articles in stock_headlines.fetch(movers, date).items():
         for article in articles:
@@ -430,7 +454,7 @@ def _look_up(section: dict, doc: dict | None, quotes) -> None:
     for names, said in left.values():
         for name in names:
             found = quotes.stock(name)
-            if found and (found[2] or said is not None and abs(found[1] - said) <= quote_check.CLOSE):
+            if found and (found[2] or said is not None and abs(found[1] - said) < 0.025):
                 quote(section, found[0], found[1], "종목", also=(name,) if said is not None else names)
                 break
 

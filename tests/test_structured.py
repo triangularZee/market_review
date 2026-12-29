@@ -317,8 +317,28 @@ class MaterialTest(unittest.TestCase):
         material.respelled(section)
         found = {name: section["alias"].get(material.plain(name)) for name in ("서클인터넷", "로열캐리비안", "HP엔터", "시게이트", "보이지 테크놀로지스")}
         self.assertEqual(found, {"서클인터넷": "써클 인터넷", "로열캐리비안": "로얄 캐리비안 크루즈",
-                                 "HP엔터": None, "시게이트": None, "보이지 테크놀로지스": None})  # another name, another change, two that fit
+                                 "HP엔터": "휴렛패커드 엔터프라이즈", "시게이트": None, "보이지 테크놀로지스": None})  # another change, two that fit
         self.assertIsNone(structured.Check(section, "2026-12-28").says_so("써클 인터넷", "코인 부진", ["UT1"]))
+
+    def test_part_of_a_name_and_a_ticker_that_is_another_company(self):
+        section = material.new_section("미국", "2026-12-28")
+        for name, change, also in (("메타", -1.06, ()), ("마이크로소프트", -0.62, ()), ("모간스탠리", -0.42, ("MS",)), ("GM", -0.92, ()), ("마벨 테크놀로지", 0.81, ())):
+            material.quote(section, name, change, "종목", also=also)
+        for name in "가나다라마바":
+            material.quote(section, f"{name}{name} 테크놀로지", 5.0, "종목")
+        material.source(section, "T", "마감 정리", "델(-1.06%) 하락. 메타플랫폼(-1.06%)도 하락. MS(-0.62%)도 하락. GM(-0.50%) 하락. 낯선테크놀로지(+0.81%) 상승")
+        material.respelled(section)
+        material.not_that_ticker(section)
+        self.assertEqual([section["alias"].get(n) for n in ("메타플랫폼", "ms", "gm", "낯선테크놀로지")], ["메타", None, "GM", None])
+
+    def test_a_headline_about_one_company_is_no_reason_for_another(self):
+        section = material.new_section("미국", "2026-12-28")
+        for name in ("아이온큐", "리게티 컴퓨팅"):
+            material.quote(section, name, -5.0, "종목")
+        material.source(section, "S", "종목 기사", "IonQ Stock Slides on China Chip Law Pressure", about=["아이온큐"])
+        check = structured.Check(section, "2026-12-28")
+        self.assertIsNone(check.says_so("아이온큐", "수출법 압박", ["US1"]))
+        self.assertTrue(check.says_so("리게티 컴퓨팅", "수출법 압박", ["US1"]))
 
     def test_taiwanese_names_come_from_the_official_lists(self):
         class Reply:
@@ -462,7 +482,7 @@ class ThemeTest(unittest.TestCase):
 
     def test_a_stock_goes_to_the_first_leading_etf_that_holds_it(self):
         lines = self.daily({**reason(["오라클"], "up", "거래대금 12억 달러 기록", "UT1"), "theme": ""})
-        self.assertEqual(lines[0], "• [소프트웨어 IGV +1.25%, 거래대금 0.2배] 거래대금 12억 달러 기록에 오라클(+1.88%) 상승. 그 밖의 구성 종목 마이크로소프트(+1.40%), 세일즈포스(+1.87%) 상승")
+        self.assertEqual(lines[0], "• [소프트웨어 IGV +1.25%, 거래대금 0.2배] 거래대금 12억 달러 기록에 오라클(+1.88%) 상승")
 
     def test_two_at_each_end_and_an_empty_one_gives_way(self):
         """Two and no longer three (decided 2026-12-29)."""
@@ -473,8 +493,11 @@ class ThemeTest(unittest.TestCase):
         section["themes"] = [theme("비트코인", ("비자", 9.0)), theme("인도"), theme("소프트웨어", ("오라클", 6.7)), theme("은행", ("세일즈포스", 5.0)), theme("우주", ("일라이 릴리", 5.0))]
         item = {"names": ["일라이 릴리"], "up": True, "reason": "UBS의 최선호주 제시", "sources": [], "theme": "우주 ETF"}
         lines = structured._by_theme(section, {"reasons": [item]})
-        self.assertEqual([line.split("]")[0] for line in lines[:2]], ["• [비트코인 +5.36%", "• [소프트웨어 +1.25%"])
-        self.assertEqual(lines[2:], ["• UBS의 최선호주 제시에 일라이 릴리(+1.55%) 상승"])  # the reason of one that is not shown is not lost
+        # one with a reason comes before one that only lists its stocks; the order by return stays
+        self.assertEqual(lines, ["• [비트코인 +5.36%] 구성 종목 비자(+1.51%) 상승", "• [우주 +0.90%] UBS의 최선호주 제시에 일라이 릴리(+1.55%) 상승"])
+        shown = structured._by_theme(section, {"reasons": [item | {"theme": ""}]})
+        self.assertEqual([line.split("]")[0] for line in shown[:2]], ["• [비트코인 +5.36%", "• [소프트웨어 +1.25%"])
+        self.assertEqual(shown[2:], ["• UBS의 최선호주 제시에 일라이 릴리(+1.55%) 상승"])
         section["themes"] += [theme("메모리", ("마이크론 테크놀로지", 9.0)) | {"why": "수익률 하위"}]
         self.assertEqual(len(structured._by_theme(section, {"reasons": []})), 3)  # each end is counted by itself
 
