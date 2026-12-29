@@ -157,7 +157,8 @@ class RenderTest(unittest.TestCase):
         said = answer(
             summary=[{"text": "무역휴전 기대에 {나스닥} 상승 마감.", "up": ["나스닥"], "down": [], "sources": []}],
             flow=[{"text": "{나스닥 종합}은 상승, 장 후반 {마이크론} 등 반도체는 하락", "up": ["나스닥"], "down": ["마이크론"], "sources": ["UT1"]}],
-            reasons=[reason(["비자"], "up", "연말 소비 호조", "US1")], sectors=[{"name": "반도체 업종", "direction": "down", "sources": ["UT1"]}],
+            reasons=[reason(["비자"], "up", "연말 소비 호조", "US1")],
+            sectors=[{"name": name, "direction": "down", "sources": ["UT1"]} for name in ("반도체 업종", "양자컴퓨터 관련주")],  # 반도체 is told above
         )
         with contextlib.redirect_stdout(io.StringIO()):
             text, _, out, measures = structured.write(review(), said)
@@ -166,9 +167,38 @@ class RenderTest(unittest.TestCase):
             "26.12.24 미국 마감시황", "", "<한 줄 평>", "- 무역휴전 기대에 나스닥 종합 상승 마감", "",
             "주요 지수:", "• 나스닥 종합 +0.63%(25,187.15)", "", "NASDAQ 거래대금 TOP10: 엔비디아(+0.72%)", "", "Daily Review",
             "• 나스닥 종합(+0.63%)은 상승, 장 후반 마이크론 테크놀로지(-1.41%) 등 반도체는 하락", "• 연말 소비 호조에 비자(+1.51%) 상승",
-            "• 그 밖의 큰 움직임: 블룸 에너지(-2.34%) 하락", "• 그 밖의 업종: 반도체 약세",
+            "• 그 밖의 큰 움직임: 블룸 에너지(-2.34%) 하락", "• 그 밖의 업종: 양자컴퓨터 약세",
         ]))
         self.assertEqual((measures["explained"], measures["cited"]["종목 기사"]), (1, 1))
+
+    def test_a_sector_goes_the_way_its_stocks_went(self):
+        """'광통신 약세' of 코히런트 -2.10% and 루멘텀 +0.19% (12/28)."""
+        sector = lambda name, *names: {"name": name, "direction": "down", "names": list(names), "sources": ["UT1"]}
+        with contextlib.redirect_stdout(io.StringIO()):
+            kept, out = structured.verify(answer(sectors=[sector("광통신", "마이크론", "오라클"), sector("연료전지", "블룸 에너지"), sector("크루즈", "없는 이름"), sector("항공")]), review())
+        self.assertEqual([s["name"] for s in kept[0]["sectors"]], ["연료전지", "크루즈", "항공"])
+        self.assertEqual([x["why"] for x in out], ["방향이 시세와 다름 오라클(+1.88%)"])
+
+    def test_a_sector_whose_stocks_are_told_above_is_not_told_again(self):
+        sector = lambda name, *names: {"name": name, "direction": "up", "names": list(names), "sources": ["UT1"]}
+        text = laid_out(review(), answer(reasons=[reason(["비자"], "up", "연말 소비 호조", "US1")], sectors=[sector("결제", "Visa"), sector("가상자산", "비자", "스트래티지"), sector("항공")]))
+        self.assertTrue(text.endswith("• 그 밖의 업종: 가상자산·항공 강세"))
+
+    def test_rates_the_dollar_oil_and_data_have_a_place(self):
+        """The last three reviews of the old way all had them; the first of the new way had none (12/28)."""
+        whole = review()
+        material.quote(whole["sections"][0], "달러인덱스", 0.35, "환율·상품", "106.43")
+        material.source(whole["sections"][0], "T", "마감 정리 마감 뒤 07:00", "10년물 금리가 5.034%로 소폭 상승했습니다. 달러인덱스는 106.44, WTI는 1.29% 내린 79.89달러에 마감했습니다.")
+        line = lambda text, *names: {"text": text, "up": list(names), "down": [], "sources": ["UT3"]}
+        said = answer(flow=[line("장 후반 반도체 업종 부진")], macro=[line("10년물 금리는 5.034%로 소폭 상승, {달러인덱스} 강세", "달러인덱스"), line("WTI는 79.98달러로 하락")])
+        with contextlib.redirect_stdout(io.StringIO()):
+            kept, out = structured.verify(said, whole)
+            text = structured.render(kept, whole)
+        self.assertIn("Daily Review\n• 장 후반 반도체 업종 부진\n• 10년물 금리는 5.034%로 소폭 상승, 달러인덱스(+0.35%) 강세\n", text)
+        self.assertEqual([(x["part"], x["why"]) for x in out], [("금리·지표", "재료에 없는 숫자 79.98")])
+        fields = lambda country: structured.schema([country])["properties"]["sections"]["items"]["properties"]
+        self.assertEqual([("macro" in fields(c), "names" in fields(c)["sectors"]["items"]["properties"]) for c in ("미국", "한국", "일본")], [(True, True), (False, False), (False, False)])
+        self.assertIn("[macro] 금리, 달러, 유가", structured.prompt(whole))
 
     def test_an_index_shows_its_change_once_a_stock_every_time(self):
         line = lambda text: {"text": text, "up": [], "down": [], "sources": ["UT1"]}
@@ -278,6 +308,18 @@ class MaterialTest(unittest.TestCase):
         material._look_up(section, doc, None)
         self.assertEqual(section["alias"][material.plain("오로라 캐나비스")], "오로라 카나비스")
 
+    def test_the_same_change_and_nearly_the_same_name_are_one_stock(self):
+        section = material.new_section("미국", "2026-12-28")
+        for name, change in (("써클 인터넷", -3.4), ("로얄 캐리비안 크루즈", -2.3), ("휴렛패커드 엔터프라이즈", -1.96), ("액손 엔터프라이스", -1.94),
+                             ("씨게이트", 0.91), ("소파이 테크놀로지스", 0.41), ("보이저 테크놀로지스", 0.41)):
+            material.quote(section, name, change, "종목")
+        material.source(section, "T", "마감 정리", "코인은 부진. 서클인터넷(-3.40%)과 로열캐리비안(-2.30%), HP엔터(-1.96%) 하락. 시게이트(+0.19%), 보이지 테크놀로지스(+0.41%), 소파이 테크놀로지스(+0.41%) 상승")
+        material.respelled(section)
+        found = {name: section["alias"].get(material.plain(name)) for name in ("서클인터넷", "로열캐리비안", "HP엔터", "시게이트", "보이지 테크놀로지스")}
+        self.assertEqual(found, {"서클인터넷": "써클 인터넷", "로열캐리비안": "로얄 캐리비안 크루즈",
+                                 "HP엔터": None, "시게이트": None, "보이지 테크놀로지스": None})  # another name, another change, two that fit
+        self.assertIsNone(structured.Check(section, "2026-12-28").says_so("써클 인터넷", "코인 부진", ["UT1"]))
+
     def test_taiwanese_names_come_from_the_official_lists(self):
         class Reply:
             raise_for_status = lambda self: None
@@ -338,11 +380,12 @@ class FormatTest(unittest.TestCase):
     def test_us(self):
         row = lambda name, change, value, symbol: {"종목명": name, "심볼": symbol, "영문명": "", "등락률": change, "거래대금": value}
         nasdaq = pd.DataFrame([row("엔비디아", 0.72, 9e9, "NVDA"), row("AMD(어드밴스드 마이크로 디바이시스)", -1.34, 8e9, "AMD")])
-        index = lambda name, change, level, kind="해외지수(미국)": {"종목명": name, "현재가": level, "전일대비": "", "등락률(%)": change, "분류": kind}
+        index = lambda name, change, level, kind="해외지수(미국)", code="": {"종목명": name, "코드": code, "현재가": level, "전일대비": "", "등락률(%)": change, "분류": kind}
         funds = [etf_flow.Fund(code, 1.2 - i / 5, 5e8, 1e9) for i, code in enumerate((*material.SECTOR_FUNDS, "IBIT.O", "UNG"))]
         table = f"{etf_flow.HEADING}\n• 전체: 상승 6 · 하락 6(조기 폐장)"
         data = {"global_indicators": pd.DataFrame([index("S&P 500", "+0.71", "7430.93"), index("나스닥 종합", "+0.63", "25187.15"), index("다우존스", "+0.86", "50539.15"),
-                                                   index("VIX", "-5.48", "14.82", "시장지표")]), "stock_nasdaq": nasdaq, "stock_nyse": nasdaq.head(1), "etf_funds": funds, "etf_flow": table}
+                                                   index("VIX", "-5.48", "14.82", "시장지표"), index("일본 JPY", "-0.51", "823.45", "환율", "FX_JPYKRW"),
+                                                   index("달러인덱스", "-0.24", "106.11", "환율", ".DXY")]), "stock_nasdaq": nasdaq, "stock_nyse": nasdaq.head(1), "etf_funds": funds, "etf_flow": table}
         quotes = type("Q", (), {"index": lambda self, name: -0.9, "stock": lambda self, name: None})()
         with patch.object(material.stock_headlines, "fetch", return_value={}), patch.object(material.etf_holdings, "fetch", return_value={"XLK": [["NVDA", 15.0], ["AMD", 4.0]]}):
             section = material.us_section(data, None, "2026-12-24", quotes)
@@ -352,6 +395,7 @@ class FormatTest(unittest.TestCase):
         ])
         self.assertEqual(section["before"][10], "NASDAQ 거래대금 TOP10: 엔비디아(+0.72%), AMD(어드밴스드 마이크로 디바이시스)(-1.34%)")
         self.assertIn("필라델피아 반도체지수", section["quotes"])  # the text may use it; the list keeps its four
+        self.assertEqual([n for n, q in section["quotes"].items() if q["kind"] == "환율·상품"], ["달러인덱스"])  # not the yen in won
         text = self.text([section])
         self.assertEqual(self.heads(text), self.HEADS["미국"])
         self.assertEqual(text.splitlines()[-2:], ["• [기술 XLK +1.20%, 거래대금 0.5배] 구성 종목 엔비디아(+0.72%) 상승", "• 그 밖의 업종: 희토류 강세"])
@@ -420,7 +464,8 @@ class ThemeTest(unittest.TestCase):
         lines = self.daily({**reason(["오라클"], "up", "거래대금 12억 달러 기록", "UT1"), "theme": ""})
         self.assertEqual(lines[0], "• [소프트웨어 IGV +1.25%, 거래대금 0.2배] 거래대금 12억 달러 기록에 오라클(+1.88%) 상승. 그 밖의 구성 종목 마이크로소프트(+1.40%), 세일즈포스(+1.87%) 상승")
 
-    def test_three_at_each_end_and_an_empty_one_gives_way(self):
+    def test_two_at_each_end_and_an_empty_one_gives_way(self):
+        """Two and no longer three (decided 2026-12-29)."""
         section = self.section()
         for name, change in (("인도 ETF", 3.0), ("은행 ETF", 1.0), ("우주 ETF", 0.9)):
             material.quote(section, name, change, "ETF")
@@ -428,8 +473,20 @@ class ThemeTest(unittest.TestCase):
         section["themes"] = [theme("비트코인", ("비자", 9.0)), theme("인도"), theme("소프트웨어", ("오라클", 6.7)), theme("은행", ("세일즈포스", 5.0)), theme("우주", ("일라이 릴리", 5.0))]
         item = {"names": ["일라이 릴리"], "up": True, "reason": "UBS의 최선호주 제시", "sources": [], "theme": "우주 ETF"}
         lines = structured._by_theme(section, {"reasons": [item]})
-        self.assertEqual([line.split("]")[0] for line in lines[:3]], ["• [비트코인 +5.36%", "• [소프트웨어 +1.25%", "• [은행 +1.00%"])
-        self.assertEqual(lines[3:], ["• UBS의 최선호주 제시에 일라이 릴리(+1.55%) 상승"])  # the fourth's reason is not lost
+        self.assertEqual([line.split("]")[0] for line in lines[:2]], ["• [비트코인 +5.36%", "• [소프트웨어 +1.25%"])
+        self.assertEqual(lines[2:], ["• UBS의 최선호주 제시에 일라이 릴리(+1.55%) 상승"])  # the reason of one that is not shown is not lost
+        section["themes"] += [theme("메모리", ("마이크론 테크놀로지", 9.0)) | {"why": "수익률 하위"}]
+        self.assertEqual(len(structured._by_theme(section, {"reasons": []})), 3)  # each end is counted by itself
+
+    def test_a_reason_without_room_is_on_record(self):
+        """아이온큐 -4.67% and 카니발 -1.93% went missing without a word (12/28)."""
+        reasons = [{**reason(["비자"], "up", "연말 소비 호조", "US1"), "theme": ""}, {**reason(["일라이 릴리"], "up", "UBS의 2027년 최선호주 제시", "UT1"), "theme": ""}]
+        whole = {"title": "t", "date": "2026-12-24", "sections": [self.section()]}
+        with patch.object(structured, "OTHERS", 1):
+            kept, out = structured.verify(answer(reasons=reasons), whole)
+        self.assertEqual(([r["names"] for r in kept[0]["reasons"]], [(x["why"], x["what"]) for x in out]),
+                         ([["비자"]], [("자리가 모자람", "일라이 릴리: UBS의 2027년 최선호주 제시")]))
+        self.assertEqual(structured.measure(kept, out, whole)["explained"], 1)
 
     def test_a_rising_stock_is_not_put_under_a_falling_etf(self):
         lines = self.daily({**reason(["일라이 릴리"], "up", "UBS의 2027년 최선호주 제시", "UT1"), "theme": "메모리 ETF"})

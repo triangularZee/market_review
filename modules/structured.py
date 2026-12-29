@@ -38,8 +38,8 @@ NEAR = (120, 420)  # how far around a stock's name a Korean source may give the 
 SHARED = 0.4  # share of the reason's words found there
 SHORT_TEXT = 200
 LEAST = 2  # lines a country must keep under Daily Review, besides its one-line view, to go out
-LEADING = 3  # ETFs at each end of the day
-HELD, WEIGHT, OTHERS = 0.5, 2.0, 7  # smallest move and weight of a held stock worth naming; reasons outside the leading ETFs
+LEADING = 2  # ETFs at each end of the day in the stock review (two since 2026-12-29)
+HELD, WEIGHT, OTHERS = 0.5, 2.0, 12  # smallest move and weight of a held stock worth naming; lines for reasons outside those ETFs
 COPIED = 12  # this many words in a row from a source is a copy, and the brokers' notes may not be passed on
 SAME_LINE = 0.55  # two of our own sentences sharing this much say the same thing
 KINDS = ("지수", "업종", "종목", "ETF", "환율·상품")
@@ -64,7 +64,7 @@ RULES = """너는 증권사 애널리스트다. {title}에 쓸 내용을 재료�
 - 시세표에서 크게 움직인 종목의 이유부터 찾는다.
 - [이유 아님] 표시가 있는 재료는 reasons 의 근거로 쓰지 않는다.
 
-{korea}{theme}[flow] 시장 전체와 업종의 흐름 1~3개. 하나에 한 가지 이야기. 한 종목의 이야기는 reasons 에만 쓰고, 한 줄 평에 쓴 말이나 sectors 에 적을 업종 이름을 되풀이하지 않는다.
+{korea}{theme}{us}[flow] 시장 전체와 업종의 흐름 1~3개. 하나에 한 가지 이야기. 한 종목의 이야기는 reasons 에만 쓰고, 한 줄 평에 쓴 말이나 sectors 에 적을 업종 이름을 되풀이하지 않는다.
 - text: "상승", "마감", "부진"처럼 명사로 끝나는 한 문장(90자 이내). 시세표의 이름은 {{나스닥 종합}}처럼 중괄호 안에 적는다. 코드가 그 자리에 등락률을 붙이므로 등락률은 쓰지 않는다.
 - 금액이나 건수는 재료에 적힌 그대로만 쓴다.
 - up, down: 이 문장이 올랐다고 한 이름, 내렸다고 한 이름.
@@ -96,6 +96,16 @@ THEME = """[theme] 미국의 종목 리뷰는 <주요 ETF>를 중심으로 쓴�
 - 재료가 ETF 의 업종·테마 전체가 움직인 이유를 말했으면 names 에 그 ETF 이름을 적어도 된다.
 
 """
+FOR_US = """[macro] 금리, 달러, 유가, 오늘 나온 경제지표 가운데 재료가 적은 것 1~2개. 이 이야기는 flow 가 아니라 여기에 쓴다. 지표는 지표끼리, 금리·달러·유가는 그것끼리 한 문장으로 묶는다. 쓰는 법은 flow 와 같고 다음만 다르다.
+- 금리 수준, 지표 값, 유가처럼 시세표에 없는 숫자는 재료에 적힌 그대로 쓴다. 시세표에 있는 이름은 중괄호로 적고 그 등락률은 쓰지 않는다.
+- 어떻게 됐는지만 적는다. 까닭은 재료가 말했을 때만 붙인다. 재료에 없으면 빈 목록.
+  좋은 예: "12월 소비자신뢰지수 92.2로 예상치 하회", "10년물 금리는 5.01%로 보합권, 유가는 중동 불안에 급등"
+
+[미국에서 더 지킬 것]
+- 등락이 1% 미만인 종목은 reasons 에 쓰지 않는다. 그 자리에는 더 크게 움직인 종목의 이유를 쓴다.
+- sectors 의 names: 재료가 그 업종의 예로 든 종목 가운데 시세표에 있는 것 모두. 오른 종목과 내린 종목이 섞여 있으면 그 업종은 적지 않는다.
+
+"""
 FIGURES = {
     True: '시장 전체의 숫자 가운데 시세표와 <이미 실리는 줄>에 없는 것, 나라마다 많아야 3개: 다른 지수의 등락률(과창50, 항셍테크 등), 시장 전체 거래대금, 외국인·본토 자금의 시장 전체 순매수. 개별 종목이나 ETF 의 숫자는 넣지 않는다. label 은 이름, value 는 재료의 숫자에 부호와 단위를 붙인 것("-1.83%", "1.14조 위안"). 1億은 1억이다.',
     False: "빈 목록으로 둔다.",
@@ -118,12 +128,13 @@ def schema(countries: list[str]) -> dict:
         return {"type": "ARRAY", "items": {"type": "OBJECT", "properties": fields, "required": list(fields)}}
 
     line = items(text=text, up=names, down=names, sources=names)
-    theme = {"theme": text} if "미국" in countries else {}
+    us = "미국" in countries
+    theme, macro, examples = ({"theme": text}, {"macro": line}, {"names": names}) if us else ({}, {}, {})
     event = {"event": {"type": "STRING", "enum": EVENTS}} if ASIA & set(countries) else {}
     return {"type": "OBJECT", "required": ["sections"], "properties": {"sections": items(
-        country={"type": "STRING", "enum": countries}, summary=items(text=text, result=text, up=names, down=names, sources=names), flow=line,
+        country={"type": "STRING", "enum": countries}, summary=items(text=text, result=text, up=names, down=names, sources=names), flow=line, **macro,
         reasons=items(names=names, direction=side, reason=text, stated={"type": "BOOLEAN"}, sources=names, **theme, **event),
-        sectors=items(name=text, direction=side, sources=names),
+        sectors=items(name=text, direction=side, **examples, sources=names),
         figures=items(label=text, value=text, sources=names),
     )}}
 
@@ -133,7 +144,7 @@ def prompt(review: dict) -> str:
     parts = [RULES.format(
         title=review["title"], most="·".join(f"{s['country']} {MOST[s['country']] + (SPARE if s['country'] in ASIA else 0)}" for s in sections),
         figures=FIGURES[any(s["country"] in ASIA for s in sections)], words=WORDS if any(s["country"] in ASIA for s in sections) else "",
-        theme=THEME if any(s["themes"] for s in sections) else "", korea=(KOREA if any(s["country"] == "한국" for s in sections) else "") + (FOR_ASIA if any(s["country"] in ASIA for s in sections) else ""),
+        theme=THEME if any(s["themes"] for s in sections) else "", us=FOR_US if any(s["country"] == "미국" for s in sections) else "", korea=(KOREA if any(s["country"] == "한국" for s in sections) else "") + (FOR_ASIA if any(s["country"] in ASIA for s in sections) else ""),
     )]
     for section in sections:
         parts.append(f"\n===== {section['country']} =====\n<시세표>")
@@ -372,7 +383,12 @@ class Check:
         known = self.name(name) or self.name(f"{name} 업종")
         if known and self.change(known) * (1 if up else -1) < 0:
             return self.drop("업종", f"방향이 시세와 다름 {show(known, self.section)}", name)
-        return None if known else {"name": name, "up": up, "sources": keys}  # the table already has it
+        # "광통신 약세" of 코히런트 -2.10% and 루멘텀 +0.19% (12/28): the stocks named for it did not go one way.
+        names = [n for written in item.get("names") or [] if (n := self.name(written))]
+        against = [n for n in names if self.change(n) * (1 if up else -1) < 0]
+        if against:
+            return self.drop("업종", f"방향이 시세와 다름 {show(against[0], self.section)}", name)
+        return None if known else {"name": name, "up": up, "names": names, "sources": keys}  # the table already has it
 
     def figure(self, item: dict) -> dict | None:
         label, value, keys = str(item.get("label", "")).strip(), str(item.get("value", "")).strip(), self.sources(item)
@@ -402,6 +418,7 @@ def verify(answer: dict, review: dict) -> tuple[list[dict], list[dict]]:
             "country": section["country"],
             "summary": each("summary", lambda item: check.line("한 줄 평", item, False), 2),
             "flow": each("flow", lambda item: check.line("흐름", item, True), 3),
+            "macro": each("macro", lambda item: check.line("금리·지표", item, True), 2),
             "reasons": each("reasons", check.reason, MOST[section["country"]]),
             "sectors": each("sectors", check.sector, 12),
             "figures": each("figures", check.figure, 3),
@@ -412,12 +429,13 @@ def verify(answer: dict, review: dict) -> tuple[list[dict], list[dict]]:
                 kept[-1]["flow"].remove(item)
                 check.drop("흐름", "위에 실린 금액을 되풀이", item["text"])
         said_already = [bare(item) for item in kept[-1]["summary"]]
-        for item in list(kept[-1]["flow"]):
-            if repeats(bare(item), said_already, SAME_LINE):
-                kept[-1]["flow"].remove(item)
-                check.drop("흐름", "앞 문장과 겹침", item["text"])
-            else:
-                said_already.append(bare(item))
+        for part, label in (("flow", "흐름"), ("macro", "금리·지표")):
+            for item in list(kept[-1][part]):
+                if repeats(bare(item), said_already, SAME_LINE):
+                    kept[-1][part].remove(item)
+                    check.drop(label, "앞 문장과 겹침", item["text"])
+                else:
+                    said_already.append(bare(item))
         # A line about stocks that are explained one by one below would say the same thing twice.
         explained = {name for item in kept[-1]["reasons"] for name in item["names"]}
         for item in list(kept[-1]["flow"]):
@@ -427,6 +445,10 @@ def verify(answer: dict, review: dict) -> tuple[list[dict], list[dict]]:
             if stocks and stocks <= explained and (section["country"] == "미국" or stocks == names):
                 kept[-1]["flow"].remove(item)
                 check.drop("흐름", "아래 이유와 겹침", item["text"])
+        # Cut here and not while laying out, so that what is counted is what goes out.
+        for item in _grouped(section, kept[-1]["reasons"])[1][OTHERS:] if section["themes"] else ():
+            kept[-1]["reasons"].remove(item)
+            check.drop("이유", "자리가 모자람", f"{', '.join(item['names'])}: {item['reason']}")
         out += check.out
     return kept, out
 
@@ -475,33 +497,41 @@ def _reason(item: dict, section: dict) -> str:
     return f"{item['reason']}에 {', '.join(show(n, section) for n in item['names'])} {_verb(item['names'], section, item['up'])}"
 
 
-def _by_theme(section: dict, kept: dict) -> list[str]:
-    """The stock review around the leading ETFs: the reasons that belong to each, then the held stocks
-    that did most to move it. Reasons that belong to none of them follow."""
-    lines, told, grouped, shown = [], {n for item in kept["reasons"] for n in item["names"]}, [], {}
+def _grouped(section: dict, reasons: list[dict]) -> tuple[list[tuple[dict, list[dict], list[str]]], list[dict]]:
+    """([(a leading ETF, its reasons, the held stocks that did most to move it)], the reasons that belong to none)."""
+    groups, inside, shown, told = [], [], {}, {n for item in reasons for n in item["names"]}
     for theme in section["themes"]:
         if shown.get(theme["why"], 0) >= LEADING:
             continue
         change = section["quotes"][theme["name"]]["change"]
         # "희토류 ETF -0.59%" is not the place for rare-earth stocks that rose: those stand on their own below
-        mine = [item for item in kept["reasons"] if item["theme"] == theme["name"] and item["up"] is (change > 0)]
-        said = [_reason(item, section) for item in mine]
+        mine = [item for item in reasons if item["theme"] == theme["name"] and item["up"] is (change > 0)]
         moved = [  # weight x change, on the side the fund went
             name for name, weight in sorted(theme["members"], key=lambda m: -abs(m[1] * section["quotes"][m[0]]["change"]))
             if name not in told and weight >= WEIGHT and section["quotes"][name]["change"] * change > 0 and abs(section["quotes"][name]["change"]) >= HELD
         ][:3]
-        if moved:
-            told |= set(moved)
-            said.append(f"{'그 밖의 ' if said else ''}구성 종목 {', '.join(show(n, section) for n in moved)} {'상승' if change > 0 else '하락'}")
-        if said:  # one with nothing to say gives its place to the next
+        if mine or moved:  # one with nothing to say gives its place to the next
             shown[theme["why"]] = shown.get(theme["why"], 0) + 1
-            grouped += mine
-            traded = f", 거래대금 {theme['times']:.1f}배" if theme["times"] else ""
-            lines.append(f"• [{theme['label']} {change:+.2f}%{traded}] {'. '.join(said)}")
-    kept["told"] = sorted(told)
-    others = [item for item in kept["reasons"] if item not in grouped]
+            told |= set(moved)
+            inside += mine
+            groups.append((theme, mine, moved))
+    others = [item for item in reasons if item not in inside]
     others.sort(key=lambda item: not set(item["names"]) & set(section["leaders"]))  # the most traded first
-    return lines + [f"• {_reason(item, section)}" for item in others[:OTHERS]]
+    return groups, others
+
+
+def _by_theme(section: dict, kept: dict) -> list[str]:
+    """The stock review around the leading ETFs: the reasons that belong to each, then the held stocks
+    that did most to move it. Reasons that belong to none of them follow."""
+    lines, (groups, others) = [], _grouped(section, kept["reasons"])
+    for theme, mine, moved in groups:
+        change, said = section["quotes"][theme["name"]]["change"], [_reason(item, section) for item in mine]
+        if moved:
+            said.append(f"{'그 밖의 ' if said else ''}구성 종목 {', '.join(show(n, section) for n in moved)} {'상승' if change > 0 else '하락'}")
+        traded = f", 거래대금 {theme['times']:.1f}배" if theme["times"] else ""
+        lines.append(f"• [{theme['label']} {change:+.2f}%{traded}] {'. '.join(said)}")
+    kept["told"] = sorted({n for item in kept["reasons"] for n in item["names"]} | {n for _, _, moved in groups for n in moved})
+    return lines + [f"• {_reason(item, section)}" for item in others]
 
 
 def _rest(section: dict, kept: dict) -> str:
@@ -526,20 +556,23 @@ def render(kept: list[dict], review: dict) -> str:
         if figures:  # right under the indices
             before[2:2] = ["• " + " | ".join(f"{f['label']} {f['value']}" for f in figures)]
         lines += ["", *before, "", "Daily Review"]
-        us, above = section["country"] == "미국", ""
+        us, start, above = section["country"] == "미국", len(lines), " ".join(item["text"] for key in ("summary", "flow") for item in part[key])
         if not us:  # a stock with a line of its own below gets its change there
             daily |= {name for item in part["reasons"] for name in item["names"]}
-        lines += [f"• {_filled(item['text'], section, daily)}" for item in part["flow"]]
+        lines += [f"• {_filled(item['text'], section, daily)}" for item in [*part["flow"], *(part.get("macro") or ())]]
         if us:
             lines += _by_theme(section, part) if section["themes"] else [f"• {_reason(item, section)}" for item in part["reasons"]]
+            above += " ".join(lines[start:])
         else:
             lines += ["", "특징 종목"] if part["flow"] and part["reasons"] else []
             lines += [f"• {_reason(item, section)}" for item in _ordered(section, part["reasons"])]
-            above = plain(" ".join(item["text"] for key in ("summary", "flow") for item in part[key]))
         rest = _rest(section, part)
         if rest:
             lines.append(f"• 그 밖의 큰 움직임: {rest}")
-        sectors = [("·".join(s["name"] for s in part["sectors"] if s["up"] is up and (us or plain(s["name"]) not in above)), word) for up, word in ((True, "강세"), (False, "약세"))]
+        # "크루즈 약세" under the lines about 카니발 and 로얄 캐리비안 says nothing new, whatever words those lines used.
+        told = {n for item in part["reasons"] for n in item["names"]} | set(part.get("told") or ())
+        new = [s for s in part["sectors"] if plain(s["name"]) not in plain(above) and not (s.get("names") and set(s["names"]) <= told)]
+        sectors = [("·".join(s["name"] for s in new if s["up"] is up), word) for up, word in ((True, "강세"), (False, "약세"))]
         if any(names for names, _ in sectors):
             lines.append("• 그 밖의 업종: " + ", ".join(f"{names} {word}" for names, word in sectors if names))
     return "\n".join(lines)
@@ -555,7 +588,7 @@ def measure(kept: list[dict], out: list[dict], review: dict) -> dict:
     return {
         "title": review["title"], "sources": sum(len(s["sources"]) for s in review["sections"]),
         "reasons": sum(len(part["reasons"]) for part in kept), "explained": sum(len(i["names"]) for part in kept for i in part["reasons"]),
-        "flow": sum(len(part["flow"]) for part in kept), "left_out": why,
+        "flow": sum(len(part["flow"]) for part in kept), "macro": sum(len(part.get("macro") or ()) for part in kept), "left_out": why,
         "cited": {tag: sum(c["tag"].startswith(tag) for c in cited) for tag in ("마감 정리", "이유 글", "소식", "회사 공시", "종목 기사", "현지 기사", "기사")},
     }
 

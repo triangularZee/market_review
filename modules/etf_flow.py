@@ -1,8 +1,9 @@
-"""US ETF flow: the biggest gains and losses, and where trading grew or dried up the most.
+"""US ETF flow: the biggest gains and losses, each with the day's turnover against its 20-day average.
 
-The plain turnover ranking does not show this. Leveraged funds, T-bill funds and five copies of
-the S&P 500 fill it. So one fund stands for each index, style, sector, theme, country, bond and
-commodity, and at most two of a kind enter one list.
+A plain ranking would fill with leveraged funds and five copies of the S&P 500. So one fund stands
+for each index, style, sector, theme, country, bond and commodity, and at most two of a kind enter
+one list. Two more lists used to rank the turnover itself. On a quiet day (2026-12-28) they called
+1.0 times the average a rise, and the reader had them taken out (decided 2026-12-29).
 
 Two free sources are read: Naver for the day's change, Yahoo for the volumes behind a 20-day
 average. Changes count distributions back in, as Naver shows them: on 2026-12-15 the Korea fund
@@ -33,7 +34,6 @@ HEADERS = {"User-Agent": "Mozilla/5.0"}
 TOP = 5  # funds in each list
 PER_GROUP = 2  # of one kind in a list, so that oil, drillers and energy do not fill it
 DAYS = 20  # trading days behind the average
-LIQUID = 200e6  # dollars a day; below this a single block trade looks like a flow
 MIN_FUNDS = 60  # with fewer the ranking would mislead, so there is no table
 LATE_PAYOUT = 0.25  # %p between the sources that means one of them missed a payout
 SPLIT = 20.0  # %p that means a split one of them missed: leave the fund out
@@ -74,9 +74,9 @@ FUNDS = {
 
 TAG = "<etf_flow:US>"
 HEADING = "ETF 흐름 (배수는 20일 평균 대비 거래대금)"
-LISTS = ("수익률 상위", "수익률 하위", "거래대금 증감 상위", "거래대금 증감 하위")
+LISTS = ("수익률 상위", "수익률 하위")
 # The same lists written by the model; ours replace them.
-RETYPED = re.compile(rf"^\s*(?:[•\-]\s*)?(?:ETF 흐름 \(배수|(?:{'|'.join(LISTS)})\s*:)")
+RETYPED = re.compile(r"^\s*(?:[•\-]\s*)?(?:ETF 흐름 \(배수|(?:수익률|거래대금 증감) [상하]위\s*:)")
 
 
 @dataclass
@@ -240,26 +240,17 @@ def table(funds: list[Fund], short: bool = False) -> str:
     if len(funds) < MIN_FUNDS:
         return ""
     traded = [fund for fund in funds if fund.times is not None]
-    liquid = [fund for fund in traded if fund.average >= LIQUID]
     summary = f"• 전체: 상승 {sum(f.change > 0 for f in funds)} · 하락 {sum(f.change < 0 for f in funds)}"
-    enough = len(traded) >= MIN_FUNDS  # volumes read for part of the list would rank only that part
-    if enough:
+    if len(traded) >= MIN_FUNDS:  # volumes read for part of the list would speak for that part only
         total = sum(f.value for f in traded) / sum(f.average for f in traded)
         summary += f", 거래대금 {total:.1f}배"
-    lines = [HEADING, summary + ("(조기 폐장)" if short else "")]
 
-    def by_change(fund: Fund) -> str:
+    def shown(fund: Fund) -> str:
         return f"{fund.name} {fund.symbol}({_percent(fund.change)}" + (f", {fund.times:.1f}배)" if fund.times else ")")
 
-    def by_value(fund: Fund) -> str:
-        return f"{fund.name} {fund.symbol}({fund.times:.1f}배, {_percent(fund.change)})"
-
-    shown = [(funds, lambda f: f.change, by_change)]
-    if enough and len(liquid) >= 4 * TOP:
-        shown.append((liquid, lambda f: f.times, by_value))
-    for (pool, key, write), (top, bottom) in zip(shown, (LISTS[:2], LISTS[2:])):
-        for label, highest in ((top, True), (bottom, False)):
-            lines.append(f"• {label}: " + ", ".join(write(fund) for fund in ranked(pool, key, highest)))
+    lines = [HEADING, summary + ("(조기 폐장)" if short else "")]
+    for label, highest in zip(LISTS, (True, False)):
+        lines.append(f"• {label}: " + ", ".join(shown(fund) for fund in ranked(funds, lambda f: f.change, highest)))
     return "\n".join(lines)
 
 

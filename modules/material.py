@@ -21,8 +21,10 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from difflib import SequenceMatcher
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -41,6 +43,7 @@ CODE = {"미국": {"US"}, "한국": {"KR"}, "중국": {"CN"}, "홍콩": {"HK"}, 
 KIND = {"recap": "마감 정리", "reason": "이유 글", "news": "소식", "event": "소식", "opinion": "의견", "report": "증권사 의견"}
 WHEN = {"overnight": "개장 전", "intraday": "장중", "after_close": "마감 뒤"}
 HEADLINES, PER_OUTLET = 40, 8  # per country
+ALIKE = 0.8  # two spellings of one stock: 0.88-0.95 on 12/24 and 12/28, other stocks with the same change at most 0.38
 MOST_TRADED = "https://m.stock.naver.com/api/stocks/priceTop/{}"
 BASIC = "https://m.stock.naver.com/api/stock/{}/basic"
 NAMES_READ = Path(__file__).resolve().parents[1] / "logs" / "taiwan_names.json"
@@ -173,6 +176,31 @@ def named_in(section: dict) -> list[tuple[str, float | None]]:
             for match in quote_check.NAMED.finditer(item["text"]):
                 found.setdefault(match[1].strip(), float(match[2]))
     return list(found.items())
+
+
+def _alike(written: str, listed: str) -> float:
+    """How close two spellings are, letter by letter. A post may leave out the end of a name."""
+    a, b = (unicodedata.normalize("NFD", plain(name)) for name in (written, listed))
+    return max(SequenceMatcher(None, a, part, autojunk=False).ratio() for part in (b, b[: len(a) + 1]))
+
+
+def respelled(section: dict) -> None:
+    """A post writes 서클인터넷(-3.40%) where the table has 써클 인터넷 -3.40%. The same change and nearly the
+    same name are the same stock, so the spelling becomes an alias. Without it the reasons the post gave
+    for 써클 and 로얄 캐리비안 (로열캐리비안) were left out as being about no stock of ours (12/28)."""
+    for written, said in named_in(section):
+        tries = [name for name in quote_check._names(written) if len(plain(name)) >= 2]
+        if any(plain(name) in section["alias"] for name in tries):
+            continue
+        close = {}
+        for listed, q in section["quotes"].items():
+            if q["kind"] == "종목" and abs(q["change"] - said) < 0.025:
+                score, name = max(((_alike(name, listed), name) for name in tries), default=(0, ""))
+                if score >= ALIKE:
+                    close[listed] = name
+        if len(close) == 1:  # two that fit would be a guess
+            listed, name = close.popitem()
+            section["alias"][plain(name)] = listed
 
 
 def sector_lines(changes: dict[str, float]) -> list[str]:
@@ -343,7 +371,7 @@ def us_section(data: dict, doc: dict | None, date: str, quotes=None) -> dict:
     for _, row in _rows(data.get("global_indicators")):
         name, level, kind = str(row.get("종목명", "")).strip(), _format_text_number(row.get("현재가", ""), 2), str(row.get("분류", ""))
         main = "미국" in kind or "VIX" in name
-        if main or kind in {"환율", "금속", "에너지"} and "USD" not in name and "KRW" not in name:
+        if main or kind in {"환율", "금속", "에너지"} and "KRW" not in str(row.get("코드", "")):  # "일본 JPY" there is the yen in won
             if quote(section, name, row.get("등락률(%)"), "지수" if main else "환율·상품", level) and main:
                 indices.append(f"• {name} {section['quotes'][name]['change']:+.2f}%({level})")
     for name, also in (("필라델피아 반도체지수", ("필라델피아 반도체", "SOX")), ("러셀2000", ("러셀 2000 지수",))):
@@ -376,6 +404,7 @@ def us_section(data: dict, doc: dict | None, date: str, quotes=None) -> dict:
 
     themes(section, list(funds.values()), by_symbol, quotes, movers)
     telegram(section, doc)
+    respelled(section)
     _look_up(section, doc, quotes)
     headlines(section, [a for articles in (data.get("headlines") or {}).values() for a in articles], us.US_PREFERRED_SOURCES, date)
     for name, articles in stock_headlines.fetch(movers, date).items():

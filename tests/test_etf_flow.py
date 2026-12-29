@@ -104,8 +104,6 @@ class TableTest(unittest.TestCase):
         table = ef.table(market(IBIT=(5.36, 0.8), SMH=(-4.74, 0.9), UNG=(-2.13, 1.5)))
         self.assertTrue(line(table, "수익률 상위").startswith("• 수익률 상위: 비트코인 IBIT(+5.36%, 0.8배), "))
         self.assertTrue(line(table, "수익률 하위").startswith("• 수익률 하위: 반도체 SMH(-4.74%, 0.9배), 천연가스 UNG(-2.13%, 1.5배), "))
-        self.assertTrue(line(table, "거래대금 증감 상위").startswith("• 거래대금 증감 상위: 천연가스 UNG(1.5배, -2.13%), "))
-        self.assertTrue(line(table, "거래대금 증감 하위").startswith("• 거래대금 증감 하위: 비트코인 IBIT(0.8배, +5.36%), "))
         self.assertIn(f"• 전체: 상승 {len(ef.FUNDS) - 2} · 하락 2, 거래대금 1.0배", table)
         for label in ef.LISTS:
             self.assertEqual(line(table, label).count("배"), ef.TOP)
@@ -115,9 +113,10 @@ class TableTest(unittest.TestCase):
         self.assertTrue(line(table, "수익률 상위").startswith("• 수익률 상위: 원유 USO(+9.00%, 1.0배), 석유개발 XOP(+8.00%, 1.0배), 금 GLD(+2.00%"))
         self.assertNotIn("유전서비스", line(table, "수익률 상위"))
 
-    def test_a_block_trade_in_a_small_fund_is_not_a_flow(self):
+    def test_turnover_stands_beside_a_return_and_ranks_nothing(self):
+        """The two lists by turnover are gone (decided 2026-12-29)."""
         table = ef.table(market(FDN=(-3.0, 14.7, 1e8), XLB=(-3.9, 1.7)))
-        self.assertTrue(line(table, "거래대금 증감 상위").startswith("• 거래대금 증감 상위: 소재 XLB(1.7배"))
+        self.assertEqual([row.split(":")[0] for row in table.splitlines()[1:]], ["• 전체", "• 수익률 상위", "• 수익률 하위"])
         self.assertIn("인터넷 FDN(-3.00%, 14.7배)", line(table, "수익률 하위"))
 
     def test_an_early_close_is_said(self):
@@ -127,16 +126,13 @@ class TableTest(unittest.TestCase):
     def test_without_volumes_only_the_returns_are_shown(self):
         table = ef.table([ef.Fund(code, 0.1) for code in ef.FUNDS])
         self.assertNotIn("배)", line(table, "수익률 상위"))
-        self.assertNotIn("거래대금 증감", table)
         self.assertNotIn("None", table)
 
-    def test_volumes_for_part_of_the_list_are_not_ranked(self):
+    def test_volumes_for_part_of_the_list_do_not_speak_for_all(self):
         funds = market(IBIT=(5.36, 3.0))
         for one in funds[: len(funds) // 2]:
             one.average = None
-        table = ef.table(funds)
-        self.assertNotIn("거래대금 증감", table)
-        self.assertNotIn("거래대금 1", table.splitlines()[1])
+        self.assertNotIn("거래대금", ef.table(funds).splitlines()[1])
 
     def test_too_little_data_means_no_table(self):
         self.assertEqual(ef.table(market()[: ef.MIN_FUNDS - 1]), "")
@@ -163,9 +159,10 @@ class InsertTest(unittest.TestCase):
         )
 
     def test_a_list_the_model_retyped_is_replaced(self):
-        typed = self.REPORT.replace("Daily Review", "ETF 흐름 (배수는 …)\n• 수익률 상위: 비트코인 IBIT(+6.00%)\n\nDaily Review")
+        typed = self.REPORT.replace("Daily Review", "ETF 흐름 (배수는 …)\n• 수익률 상위: 비트코인 IBIT(+6.00%)\n• 거래대금 증감 상위: 지방채 MUB(2.3배, +0.22%)\n\nDaily Review")
         text = ef.insert(typed, self.CONTEXT)
         self.assertNotIn("+6.00%", text)
+        self.assertNotIn("거래대금 증감", text)
         self.assertEqual(text.count("수익률 상위"), 1)
         self.assertIn("• ETF로 보면 비트코인 ETF(+5.36%) 상승", text)
 
