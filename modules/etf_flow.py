@@ -19,7 +19,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 import requests
@@ -85,6 +85,8 @@ class Fund:
     change: float  # %, distributions counted back in
     value: float | None = None  # dollars traded that day
     average: float | None = None  # dollars a day over the 20 days before
+    closes: list = field(default_factory=list)  # [(day, close)] of a year, for sector_trend
+    adjusted: list = field(default_factory=list)  # the same with distributions counted back in
 
     @property
     def symbol(self) -> str:
@@ -144,7 +146,7 @@ def read_chart(result: dict, date: str) -> dict:
             close = adjusted = meta["regularMarketPrice"]
             volume = meta["regularMarketVolume"]
         if close and volume and adjusted:
-            rows[day(stamp)] = (close * volume, adjusted)
+            rows[day(stamp)] = (close * volume, adjusted, close)
     before = [key for key in sorted(rows) if key < date]
     today = rows.get(date)
     regular = (meta.get("currentTradingPeriod") or {}).get("regular") or {}
@@ -154,6 +156,8 @@ def read_chart(result: dict, date: str) -> dict:
         "average": sum(rows[key][0] for key in before[-DAYS:]) / DAYS if len(before) >= DAYS else None,
         "previous": before[-1] if before else None,
         "short": bool(regular) and day(regular["start"]) == date and regular["end"] - regular["start"] < 6 * 3600,
+        "closes": [(key, rows[key][2]) for key in sorted(rows) if key <= date],
+        "adjusted": [(key, rows[key][1]) for key in sorted(rows) if key <= date],
     }
 
 
@@ -162,7 +166,7 @@ def _chart(code: str, date: str) -> dict | None:
         try:
             response = requests.get(
                 url.format(code.split(".")[0]), headers=HEADERS, timeout=10,
-                params={"interval": "1d", "range": "3mo", "events": "div,split"},
+                params={"interval": "1d", "range": "1y", "events": "div,split"},
             )
             response.raise_for_status()
             return read_chart(response.json()["chart"]["result"][0], date)
@@ -197,7 +201,7 @@ def collect(date: str) -> tuple[list[Fund], bool]:
             continue
         if naver is not None and yahoo is not None and abs(naver - yahoo) > LATE_PAYOUT:
             late.append(code)
-        funds.append(Fund(code, change, chart.get("value") or traded, chart.get("average")))
+        funds.append(Fund(code, change, chart.get("value") or traded, chart.get("average"), chart.get("closes") or [], chart.get("adjusted") or []))
     short = any(chart["short"] for chart in charts.values())
     print(
         f"[ETF] {date} {len(funds)}/{len(FUNDS)}개 (네이버 {len(quotes)} · 야후 {len(charts)})"

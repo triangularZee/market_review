@@ -14,6 +14,8 @@ A review is {"title", "date", "sections": [...]}. A section holds one country:
   leaders  the most traded stocks, to mention when nothing explains a large move
   top      (not US) the TOP10, whose reasons come first
   figures  (China) amounts the code adds up itself, printed right under the indices
+  trend    lines about 52-week highs and the last month by industry (sector_trend), printed under the day's sectors;
+           the model is not shown them
 Everything is plain JSON, so a day can be saved and replayed (main.py --save-dir).
 """
 
@@ -32,7 +34,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import requests
 
-from modules import asia_reasons, asia_sectors, etf_flow, etf_holdings, korea, other, quote_check, stock_headlines, telegram_digest, us
+from modules import asia_reasons, asia_sectors, etf_flow, etf_holdings, korea, other, quote_check, sector_trend, stock_headlines, telegram_digest, us
 from modules.asia_local_news import LOCAL_SOURCES
 from modules.asia_mover_news import _changes
 from modules.formatting import _format_text_number
@@ -53,6 +55,7 @@ TAIWAN_INDUSTRY = {  # the exchange's codes
     "25": "컴퓨터·주변기기", "26": "광전", "27": "통신장비", "28": "전자부품", "29": "전자유통", "30": "정보서비스", "31": "기타 전자", "32": "문화콘텐츠",
     "33": "농업기술", "35": "친환경·에너지", "36": "디지털·클라우드", "37": "스포츠·레저", "38": "생활용품",
 }
+TAIWAN_SHARES = ("公司代號", "已發行普通股數或TDR原股發行股數")  # code and shares issued, in the first of these
 TAIWAN_NAMES = (  # official lists: company short name, English short name
     ("https://openapi.twse.com.tw/v1/opendata/t187ap03_L", "公司簡稱", "英文簡稱", "產業別"),
     ("https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O", "CompanyAbbreviation", "Symbol", "SecuritiesIndustryCode"),
@@ -68,7 +71,12 @@ def plain(name: str) -> str:
 
 
 def new_section(country: str, date: str = "") -> dict:
-    return {"country": country, "date": date, "quotes": {}, "alias": {}, "sources": {}, "before": [], "themes": [], "funds": [], "leaders": [], "top": [], "figures": []}
+    return {"country": country, "date": date, "quotes": {}, "alias": {}, "sources": {}, "before": [], "themes": [], "funds": [], "leaders": [], "top": [], "figures": [], "trend": []}
+
+
+def _short(name: str) -> str:
+    """An American company as the review writes it."""
+    return SHORT.get(name) or TAIL.sub("", name)
 
 
 def number(value) -> float | None:
@@ -81,7 +89,7 @@ def quote(section: dict, name: str, change, kind: str, level: str = "", also=(),
     full, change = str(name).strip(), number(change)
     if not plain(full) or change is None:
         return None
-    name = SHORT.get(full) or (TAIL.sub("", full) if section["country"] == "미국" else full)
+    name = _short(full) if section["country"] == "미국" else SHORT.get(full) or full
     known = section["alias"].get(plain(name))
     if not known:
         section["quotes"][name] = {"change": round(change, 2), "kind": kind, "level": level} | ({"industry": industry} if industry else {})
@@ -226,11 +234,14 @@ def not_that_ticker(section: dict) -> None:
             del section["alias"][short]
 
 
+SECTORS = "상승/하락 섹터"
+
+
 def sector_lines(changes: dict[str, float]) -> list[str]:
     """'상승/하락 섹터' with the four largest moves on each side."""
     say = lambda items: ", ".join(f"{name}({etf_flow._percent(change)})" for name, change in items) or "없음"
     ranked = sorted(changes.items(), key=lambda item: -item[1])
-    return ["", "상승/하락 섹터", f"• 상승: {say([x for x in ranked if x[1] > 0][:4])}", f"• 하락: {say([x for x in ranked[::-1] if x[1] < 0][:4])}"]
+    return ["", SECTORS, f"• 상승: {say([x for x in ranked if x[1] > 0][:4])}", f"• 하락: {say([x for x in ranked[::-1] if x[1] < 0][:4])}"]
 
 
 # ── Korea
@@ -475,6 +486,7 @@ def taiwan_names() -> dict[str, str]:
             names.update({str(x[local]).strip(): str(x[english]).strip() for x in rows if str(x.get(english, "")).strip()})
             # kept in the same list under a key no company can have
             names.update({f"업종:{str(x[local]).strip()}": kind for x in rows if (kind := TAIWAN_INDUSTRY.get(str(x.get(industry, "")).strip().zfill(2)))})
+            names.update({f"주식수:{x[code]}": str(x[shares]) for code, shares in [TAIWAN_SHARES] for x in rows if number(x.get(shares))})
         except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
             print(f"[재료] 대만 영문 이름 조회 실패: {type(exc).__name__}, 지난 목록 {len(before)}개를 씀")
     if names != before:
@@ -486,8 +498,9 @@ def taiwan_names() -> dict[str, str]:
     return names
 
 
-def asia_section(country: str, data: dict, doc: dict | None, date: str, stories: list[dict] = ()) -> dict:
-    """stories: articles that say why a stock moved (asia_reasons)."""
+def asia_section(country: str, data: dict, doc: dict | None, date: str, stories: list[dict] = (), trends: dict | None = None) -> dict:
+    """stories: articles that say why a stock moved (asia_reasons). trends: where the reading of
+    sector_trend is left, which goes on while the next country is collected."""
     section, official = new_section(country, date), taiwan_names() if country == "대만" else {}
 
     def display(name) -> str:
@@ -538,6 +551,9 @@ def asia_section(country: str, data: dict, doc: dict | None, date: str, stories:
     for name, change in sectors.items():
         quote(section, f"{name} 업종", change, "업종", also=(name,))
     section["before"] += (sector_lines(sectors) if sectors else []) + (["", *tops] if tops else [])
+    if trends is not None:
+        shares = {name[4:]: float(count) for name, count in official.items() if name.startswith("주식수:")}
+        trends[country] = sector_trend.start(country, date, dict(sectors), listed=lambda: sector_trend.taiwanese(listed, shares, line_of), display=display)
 
     telegram(section, doc)
     told = []
@@ -586,16 +602,25 @@ def prepare(region: str, report_date: str | None = None, digests: dict | None = 
     digests, date = digests or {}, day_of(region, report_date)
     title = f"{datetime.strptime(date, '%Y-%m-%d'):%y.%m.%d}"
     if region == "us":
-        return [{"title": f"{title} 미국 마감시황", "date": date, "sections": [us_section(us.collect(True, None, report_date, judged=False), digests.get("us"), date)]}]
+        data = us.collect(True, None, report_date, judged=False)
+        trend = sector_trend.start("미국", date, funds=data.get("etf_funds") or [], display=_short)
+        section = us_section(data, digests.get("us"), date)
+        return [{"title": f"{title} 미국 마감시황", "date": date, "sections": [{**section, "trend": trend()}]}]
     if region == "korea":
-        data = korea.collect(include_krx, True, None, report_date)
-        return [{"title": f"{title} 한국 마감시황", "date": date, "sections": [korea_section(data, digests.get("kr"), date)]}]
+        trend = sector_trend.start("한국", date)
+        section = korea_section(korea.collect(include_krx, True, None, report_date), digests.get("kr"), date)
+        return [{"title": f"{title} 한국 마감시황", "date": date, "sections": [{**section, "trend": trend()}]}]
     groups = [[c for c in group if c not in closed] for group in other.REPORT_GROUPS]
     with ThreadPoolExecutor(4) as pool:  # read while the rest is collected
         stories = {c: pool.submit(asia_reasons.fetch, c, date) for group in groups for c in group}
         data = other.collect(True, fetch_global_indicators(), report_date, judged=False)
-    return [
+    trends = {}
+    reviews = [
         {"title": f"{title} {'·'.join(countries)} 마감시황", "date": date,
-         "sections": [asia_section(c, data, digests.get("kr"), date, stories[c].result()) for c in countries]}
+         "sections": [asia_section(c, data, digests.get("kr"), date, stories[c].result(), trends) for c in countries]}
         for countries in filter(None, groups)
     ]
+    for review in reviews:
+        for section in review["sections"]:
+            section["trend"] = trends[section["country"]]() if section["country"] in trends else []
+    return reviews

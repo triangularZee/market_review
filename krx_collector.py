@@ -114,6 +114,13 @@ def get_sector_changes(date: str, market: str = "KOSPI") -> dict[str, float]:
     }
 
 
+def get_period_changes(start: str, end: str) -> dict[str, float]:
+    """{'005930': -1.68, ...}: start 전날 종가에서 end 종가까지의 등락률. 액면분할 등은 거래소가 반영한다.
+    그 사이에 상장한 종목은 없다."""
+    frame = stock.get_market_price_change_by_ticker(start, end, market="ALL")
+    return {str(code): float(change) for code, change in frame["등락률"].items()}
+
+
 # ═══════════════════════════════════════════════════════════
 # [0795] 순매수/순매도 종목 (거래대금)
 # ═══════════════════════════════════════════════════════════

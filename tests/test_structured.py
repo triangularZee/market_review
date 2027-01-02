@@ -343,9 +343,10 @@ class MaterialTest(unittest.TestCase):
     def test_taiwanese_names_come_from_the_official_lists(self):
         class Reply:
             raise_for_status = lambda self: None
-            json = lambda self: [{"公司簡稱": "健策", "英文簡稱": "JENTECH", "CompanyAbbreviation": "穩懋", "Symbol": "WIN"}, {"公司簡稱": "甲", "英文簡稱": ""}]
-        with patch.object(material.requests, "get", return_value=Reply()):
-            self.assertEqual(material.taiwan_names(), {"健策": "JENTECH", "穩懋": "WIN"})
+            json = lambda self: [{"公司簡稱": "健策", "英文簡稱": "JENTECH", "CompanyAbbreviation": "穩懋", "Symbol": "WIN", "公司代號": "3653", "已發行普通股數或TDR原股發行股數": "140000000"},
+                                 {"公司簡稱": "甲", "英文簡稱": ""}]
+        with tempfile.TemporaryDirectory() as folder, patch.object(material, "NAMES_READ", Path(folder) / "names.json"), patch.object(material.requests, "get", return_value=Reply()):
+            self.assertEqual(material.taiwan_names(), {"健策": "JENTECH", "穩懋": "WIN", "주식수:3653": "140000000"})
 
     def test_taiwan_section(self):
         frame = pd.DataFrame([{"종목명": "健策", "종가": "5000", "등락": "190", "거래대금": 9e9}, {"종목명": "台積電", "종가": "2110", "등락": "0", "거래대금": 8e10}])
@@ -354,8 +355,11 @@ class MaterialTest(unittest.TestCase):
         data = {"markets": {"대만": frame}, "global_indicators": pd.DataFrame(),
                 "news": {"topics": {"taiwan_market": [{"title": "TAIEX closes lower - Reuters", "source": "Reuters", "published_date": "2026-12-28"}]}, "local": {}},
                 "movers": {"대만": {"movers": [{"name": "健策", "names": ["健策"], "change": 3.95, "articles": [story]}], "market": []}}}
-        with patch.object(material, "taiwan_names", return_value={"健策": "JENTECH"}):
-            section = material.asia_section("대만", data, None, "2026-12-28")
+        trends = {}
+        with patch.object(material, "taiwan_names", return_value={"健策": "JENTECH"}), patch.object(material.sector_trend, "start", return_value="나중에") as started:
+            section = material.asia_section("대만", data, None, "2026-12-28", trends=trends)
+        self.assertEqual((trends, started.call_args[0]), ({"대만": "나중에"}, ("대만", "2026-12-28", {"광전": 0.97})))  # read beside the next country
+        self.assertEqual(started.call_args[1]["display"]("健策"), "JENTECH")
         self.assertEqual(section["before"][:3], ["주요 지수:", "• TAIEX -0.45%(37,870.34)", "• 수급: 외국인 +17.1억 대만달러, 투신 +23.4억 대만달러"])
         self.assertEqual(section["before"][-1], "거래대금 TOP10: TSMC(0.00%), JENTECH(+3.95%)")
         self.assertEqual(section["quotes"]["광전 업종"]["change"], 0.97)

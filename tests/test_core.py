@@ -163,6 +163,16 @@ class CoreHelpersTest(unittest.TestCase):
         self.assertEqual(data["etf_flow"], "")
         self.assertNotIn("<etf_flow", summarize_us(data))
 
+    def test_a_message_that_must_be_cut_is_cut_between_countries(self):
+        rows = [f"• {'가' * 97}" for _ in range(24)]  # 100 characters each with the line break
+        text = "\n".join(["제목", "", "[일본]", *rows[:18], "", "[대만]", *rows])
+        first, second = split_telegram(text)
+        self.assertTrue(first.startswith("제목") and first.endswith(rows[0]) and second.startswith("[대만]\n"))
+        self.assertEqual((first.count("가" * 97), second.count("가" * 97)), (18, 24))
+        self.assertEqual(split_telegram("\n".join(["제목", "[일본]", *rows])), ["\n".join(["제목", "[일본]", *rows])])
+        long = split_telegram("\n".join(["제목", "[일본]", *rows, *rows]))  # one country too long for a message: as before
+        self.assertTrue(all(len(part) <= 3900 for part in long) and long[0].count("가" * 97) == 38)
+
     def test_split_telegram_keeps_chunks_under_limit(self):
         chunks = split_telegram("a" * 5000 + "\n" + "b" * 10)
 

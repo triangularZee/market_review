@@ -27,7 +27,7 @@ import unicodedata
 from decimal import Decimal
 
 from modules.etf_flow import HEADING as etf_heading
-from modules.material import plain, show
+from modules.material import SECTORS, plain, show
 from modules.stock_headlines import repeats
 
 SMALL = 1.0  # a stock that moved less is not explained
@@ -560,6 +560,9 @@ def render(kept: list[dict], review: dict) -> str:
         figures = part["figures"] + (section.get("figures") or [])
         if figures:  # right under the indices
             before[2:2] = ["• " + " | ".join(f"{f['label']} {f['value']}" for f in figures)]
+        if section.get("trend"):  # under the day's sectors, or under the indices when those could not be read
+            at = before.index(SECTORS) + 3 if SECTORS in before else next((i for i, line in enumerate(before) if not line), len(before))
+            before[at:at] = ["", *section["trend"]]
         lines += ["", *before, "", "Daily Review"]
         us, start, above = section["country"] == "미국", len(lines), " ".join(item["text"] for key in ("summary", "flow") for item in part[key])
         if not us:  # a stock with a line of its own below gets its change there

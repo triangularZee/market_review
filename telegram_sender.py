@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 
 import requests
@@ -14,6 +15,8 @@ load_repo_env()
 
 
 def split_telegram(text: str, limit: int = 3900) -> list[str]:
+    """Messages of at most limit characters. One that must be cut is cut where a country begins ("[대만]"),
+    so that a few last lines do not arrive on their own."""
     chunks = []
     current = []
     current_len = 0
@@ -28,9 +31,14 @@ def split_telegram(text: str, limit: int = 3900) -> list[str]:
             continue
         add_len = len(line) + 1
         if current and current_len + add_len > limit:
-            chunks.append("\n".join(current).strip())
-            current = [line]
-            current_len = add_len
+            size = lambda part: sum(len(kept) + 1 for kept in part)
+            at = next((
+                i for i in range(len(current) - 1, 0, -1) if re.fullmatch(r"\[[가-힣]+\]", current[i])
+                and size(current[:i]) >= limit // 4 and size(current[i:]) + add_len <= limit
+            ), len(current))
+            chunks.append("\n".join(current[:at]).strip())
+            current = [*current[at:], line]
+            current_len = size(current)
         else:
             current.append(line)
             current_len += add_len

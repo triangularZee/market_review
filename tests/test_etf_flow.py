@@ -54,6 +54,11 @@ class ChartTest(unittest.TestCase):
         got = ef.read_chart(chart(last=(85.55, 1000), adjusted=[88.47] * 24 + [85.55]), DAY)
         self.assertAlmostEqual(got["change"], -3.30, places=2)
 
+    def test_a_year_of_closes_is_kept_with_and_without_payouts(self):
+        got = ef.read_chart(chart(last=(85.55, 1000), adjusted=[88.47] * 24 + [85.55]), DAY)
+        self.assertEqual((got["closes"][-2:], got["adjusted"][-2:]), ([("2026-12-23", 100.0), (DAY, 85.55)], [("2026-12-23", 88.47), (DAY, 85.55)]))
+        self.assertEqual(ef.read_chart(chart(), "2026-12-23")["closes"][-1][0], "2026-12-23")
+
     def test_value_is_compared_with_the_twenty_days_before(self):
         got = ef.read_chart(chart(last=(110.0, 3000)), DAY)
         self.assertEqual((got["value"], got["average"], got["previous"]), (330000.0, 100000.0, "2026-12-23"))
