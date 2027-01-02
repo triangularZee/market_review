@@ -205,7 +205,8 @@ class ClosedTest(unittest.TestCase):
         seen = []
         section = lambda country, *_: seen.append(country) or material.new_section(country, DAY)
         with patch.object(material.other, "collect", return_value={}), patch("naver_scraper.fetch_global_indicators", return_value=None), \
-                patch.object(material.asia_reasons, "fetch", return_value=[]) as fetch, patch.object(material, "asia_section", side_effect=section):
+                patch.object(material.asia_reasons, "fetch", return_value=[]) as fetch, patch.object(material, "asia_section", side_effect=section), \
+                patch.object(material.sector_trend, "compare", return_value=lambda: []):
             whole = lambda closed: [[s["country"] for s in r["sections"]] for r in material.prepare("other", DAY, {}, closed)]
             self.assertEqual(whole({"한국", "일본"}), [["중국", "홍콩"], ["대만"]])
             self.assertEqual(whole({"중국", "홍콩"}), [["일본", "대만"]])

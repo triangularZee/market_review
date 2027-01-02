@@ -1,13 +1,19 @@
-"""'업종 흐름': the industries and the large stocks that closed at a 52-week high, and the industries
-that gained and lost most over the last month. Until 2027-01-02 the review had the day's sectors only.
+"""Two blocks about industries, both asked for on 2027-01-02, when the review had the day's sectors only.
+
+'업종 흐름', for every market: the industries and the large stocks that closed at a 52-week high, and the
+industries that gained and lost most over the last month.
 
   industries  미국  the industry and theme ETFs of etf_flow
-              한국  Naver's industries, put together here from the closes of their stocks; the month of each
-                    stock is the exchange's own figure
+              한국  Naver's industries, put together here from the closes of their stocks
               중국 Shenwan (Tencent) · 홍콩 Hang Seng Composite (Eastmoney) · 일본 TOPIX (the exchange) ·
               대만 the exchange's (Cnyes): the indices of '상승/하락 섹터', with a year of closes
-  stocks      the largest by market value, grouped by industry; closes of one year from Yahoo. Korea's are
-              the exchange's own (657 of 657 on 2026-12-30), while Naver's daily prices include after hours
+  stocks      the largest by market value, grouped by industry, with a year of closes: abroad from Yahoo, in
+              Korea the exchange's own, which another program leaves in KOREA_CLOSES_DIR each afternoon
+              (Yahoo stands in when they are not there)
+
+'여러 시장 공통 업종', twice a day: the industries at a 52-week high, or low, in several markets at once. An
+industry counts in a market when a tenth of its value is at a high. Mainland China and Hong Kong are one
+region, and foreign receipts in New York are left out: one company in two places is not two markets.
 
 A high is a close above every other one of the last 52 weeks; the same price again is not a new high.
 A month is counted from the same day of the month before.
@@ -18,7 +24,9 @@ day's changes would invite it to call it today's. What cannot be read leaves its
 from __future__ import annotations
 
 import calendar
+import csv
 import json
+import os
 import re
 import threading
 import time
@@ -32,10 +40,11 @@ import requests
 
 from modules.asia_sectors import HANG_SENG, SHENWAN
 from modules.etf_flow import NO_STOCKS
+from modules.industries import ABROAD, BY_STOCK, KOREAN, SHARED
 
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
 LOGS = Path(__file__).resolve().parents[1] / "logs"
-KOREA_KEPT = LOGS / "korea_industries.json"
+KOREA_KEPT, TAIWAN_KEPT = LOGS / "korea_industries.json", LOGS / "taiwan_largest.json"
 HISTORY_KEPT = {"중국": LOGS / "sectors_cn.json", "홍콩": LOGS / "sectors_hk.json", "일본": LOGS / "sectors_jp.json", "대만": LOGS / "sectors_tw.json"}
 YAHOO = ("https://query1.finance.yahoo.com/v7/finance/spark", "https://query2.finance.yahoo.com/v7/finance/spark")
 LARGEST = "https://api.stock.naver.com/stock/exchange/{}/marketValue"
@@ -43,6 +52,7 @@ INDUSTRIES = "https://m.stock.naver.com/api/stocks/industry"
 
 HEADING = "업종 흐름 (52주 신고가는 종가 기준)"
 HEADING_US = "업종 흐름 (업종 ETF, 52주 신고가는 종가 기준)"
+HEADING_SHARED = "여러 시장 공통 업종 (52주, 종가 기준)"
 LISTED = 120  # closes a stock or an index needs before its high means anything
 SHOWN = 4  # industries on each side, as in '상승/하락 섹터'
 HIGHS, NAMES, IN_ONE = 6, 10, 2  # industries at a high; stocks at a high that are named, and of one industry
@@ -50,10 +60,18 @@ ENOUGH = 0.9  # share of the stocks or indices that must have been read
 SECONDS = 90  # the review does not wait longer for this, counted from the start; it is read beside the rest
 FRESH_DAYS = 7
 SMALLEST, MEMBERS, TOGETHER = 3e11, 3, 2e12  # Korea: won a stock must be worth; an industry needs so many stocks, worth so much
-LIMIT = 0.31  # Korea: no stock can move more in a day, so a larger step is a halt or a price not adjusted yet
-APART = 5.0  # %p between the day's change in the exchange's list and in the closes that means one is not adjusted; a dividend or a missing close takes less
+LIMIT = 0.31  # Korea: no stock can move more in a day
+# The largest fall and rise of one session that can be real. Beyond them the closes do not know of a split.
+STEPS = {"한국": (0.69, 1.31), "중국": (0.78, 1.22), "일본": (0.68, 1.45), "대만": (0.80, 1.22), "홍콩": (0.55, 1.90), "미국": (0.55, 1.90)}
+APART = 5.0  # %p between the day's change in the exchange's list and in the closes that means the same; a dividend takes less
 US_KINDS = {"기술", "소비", "금융", "헬스케어", "산업", "전력", "에너지", "금속"}
 PER_KIND = 2
+
+COUNTRIES = ("한국", "일본", "대만", "미국", "중국", "홍콩")
+REGION = {"중국": "중국·홍콩", "홍콩": "중국·홍콩"}
+PART, AT_LEAST = 0.10, 3  # of an industry's value that is at a high; or of its stocks, when they are so many
+REGIONS, TOP, OTHERS = 2, 3, 5  # regions that make it shared; industries with a line of their own; names of the rest
+STALE = 4  # days since a market's last session, after which it has been closed too long to compare
 
 PAGES = {  # exchange: pages of 100
     "미국": {"NYSE": 3, "NASDAQ": 2}, "중국": {"SHANGHAI": 2, "SHENZHEN": 2}, "홍콩": {"HONG_KONG": 2}, "일본": {"TOKYO": 3},
@@ -71,40 +89,6 @@ TAIWAN_CODES = {  # Cnyes numbers; the exchange's four newest indices have none
     "자동차": 26, "건설": 28, "해운·항공": 29, "관광": 30, "금융보험": 31, "유통": 32, "전력·가스": 35, "반도체": 36, "컴퓨터·주변기기": 37, "광전": 38,
     "통신네트워크": 39, "전자부품": 40, "전자유통": 41, "정보서비스": 42, "기타전자": 43,
 }
-# Naver's Korean industries under the names people use; small neighbours are put together.
-KOREAN = {
-    "반도체와반도체장비": "반도체", "전기제품": "2차전지", "전기장비": "전력기기", "전자장비와기기": "전자부품", "전자제품": "가전", "가정용기기와용품": "가전",
-    "핸드셋": "휴대폰부품", "컴퓨터와주변기기": "휴대폰부품", "디스플레이패널": "디스플레이", "디스플레이장비및부품": "디스플레이", "사무용전자제품": "전자부품",
-    "복합기업": "지주·복합기업", "우주항공과국방": "방산·우주항공", "석유와가스": "정유·가스", "에너지장비및서비스": "에너지장비", "양방향미디어와서비스": "인터넷",
-    "게임엔터테인먼트": "게임", "방송과엔터테인먼트": "엔터·미디어", "광고": "엔터·미디어", "출판": "엔터·미디어", "생물공학": "바이오", "생명과학도구및서비스": "바이오",
-    "건강관리장비와용품": "의료기기", "건강관리업체및서비스": "의료기기", "건강관리기술": "의료IT", "식품": "음식료", "음료": "음식료", "담배": "음식료",
-    "해운사": "해운", "항공사": "항공", "항공화물운송과물류": "물류", "도로와철도운송": "물류", "운송인프라": "물류", "전기유틸리티": "전력·가스", "가스유틸리티": "전력·가스",
-    "복합유틸리티": "전력·가스", "무선통신서비스": "통신", "다각화된통신서비스": "통신", "백화점과일반상점": "유통", "판매업체": "유통", "식품과기본식료품소매": "유통",
-    "전문소매": "유통", "인터넷과카탈로그소매": "유통", "무역회사와판매업체": "상사", "섬유,의류,신발,호화품": "의류", "건축자재": "건자재", "건축제품": "건자재",
-    "호텔,레스토랑,레저": "호텔·레저", "레저용장비와제품": "호텔·레저", "부동산": "리츠·부동산", "상업서비스와공급품": "상업서비스", "창업투자": "벤처캐피탈",
-    "포장재": "포장·제지", "종이와목재": "포장·제지", "가구": "생활용품", "가정용품": "생활용품", "문구류": "생활용품", "교육서비스": "교육", "다각화된소비자서비스": "교육",
-    "카드": "여신·기타금융", "기타금융": "여신·기타금융",
-}
-# The same for the industries Naver gives stocks abroad, by the code of the group. Others keep Naver's name.
-ABROAD = {
-    "50101010": "석탄", "50102010": "석유·가스", "50102020": "석유·가스", "50102030": "정유", "50103020": "유전서비스", "50103030": "석유·가스", "50201010": "신재생에너지",
-    "51101010": "화학", "51101020": "화학", "51101030": "화학", "51101090": "화학", "51201010": "금·귀금속", "51201020": "철강", "51201030": "비철금속", "51201050": "비철금속",
-    "51201060": "금·귀금속", "51201080": "광업", "51202010": "건자재", "51301020": "제지·포장", "51302010": "제지·포장", "52101010": "방산·항공우주", "52102010": "기계",
-    "52102020": "기계", "52102030": "전기장비", "52102040": "전기장비", "52102050": "조선", "52201020": "건설", "52202010": "상사·도매", "52203010": "환경", "52203020": "상업서비스",
-    "52203030": "상업서비스", "52203040": "상업서비스", "52203070": "상업서비스", "52405010": "물류", "52405020": "해운", "52405030": "물류", "52406010": "항공", "52406020": "철도·여객",
-    "52407010": "공항·항만", "52407020": "공항·항만", "52407030": "철도·도로", "53101010": "자동차", "53101020": "자동차부품", "53101030": "자동차부품", "53202020": "의류·신발",
-    "53202030": "의류·신발", "53203010": "주택건설", "53203020": "건자재", "53204030": "가전", "53205010": "레저용품", "53205020": "레저용품", "53301010": "호텔·레저",
-    "53301020": "외식", "53301030": "카지노", "53301040": "호텔·레저", "53302010": "미디어", "53302020": "미디어", "53302030": "엔터테인먼트", "53402010": "소매", "53402020": "소매",
-    "53403010": "소매", "53403020": "소매", "53403030": "소매", "53403040": "소매", "53403090": "소매", "54101010": "주류", "54101020": "주류", "54101030": "음료", "54102010": "식품",
-    "54102020": "식품", "54102030": "담배", "54201020": "생활용품", "54301010": "소매", "54301020": "소매", "54401010": "복합기업", "55101010": "은행", "55101030": "여신금융",
-    "55101050": "여신금융", "55102010": "증권", "55102020": "자산운용", "55102030": "자산운용", "55102050": "거래소", "55301010": "보험", "55301020": "보험", "55301030": "보험",
-    "55301050": "보험", "56101010": "의료기기", "56101020": "의료기기", "56102010": "의료서비스", "56102020": "의료서비스", "56201040": "제약", "56202010": "바이오", "57101010": "반도체",
-    "57101020": "반도체장비", "57102010": "통신장비", "57104010": "전자부품", "57105010": "사무기기", "57106010": "컴퓨터·서버", "57106020": "휴대폰", "57106030": "가전",
-    "57107010": "컴퓨터·서버", "57201010": "IT서비스", "57201020": "소프트웨어", "57201030": "인터넷", "57301010": "핀테크", "57301030": "가상자산", "57401010": "통신", "57401020": "통신",
-    "59101010": "전력", "59101020": "전력", "59102010": "가스", "59103010": "수도", "59104010": "전력", "60101010": "부동산", "60101020": "부동산", "60102020": "리츠", "60102030": "리츠",
-    "60102040": "리츠", "63101010": "교육",
-}
-
 Closes = list[tuple[str, float]]  # (day, close), oldest first
 
 
@@ -114,8 +98,9 @@ class Stock:
     name: str
     industry: str
     worth: float  # market value in the market's own money
-    change: float | None = None  # % that day, from the exchange's list
-    shares: float = 0  # Korea, whose list is a week old at most: worth is then counted from the day's close
+    change: float | None = None  # %, from the exchange's list
+    traded: str = ""  # the day of that change
+    shares: float = 0  # when the list is not today's: worth is then counted from the day's close
     closes: Closes = field(default_factory=list)
 
 
@@ -141,10 +126,21 @@ def gain(closes: Closes, day: str) -> float | None:
     return (closes[-1][1] / start[-1] - 1) * 100 if start and closes[-1][0] == day else None
 
 
-def at_high(closes: Closes, day: str) -> bool:
+def _year(closes: Closes, day: str) -> list[float]:
+    """The closes of the last 52 weeks; [] for what did not trade that day or has not been listed long."""
     since = (Date.fromisoformat(day) - timedelta(weeks=52)).isoformat()
     year = [close for at, close in closes if since < at <= day]
-    return len(year) >= LISTED and closes[-1][0] == day and year[-1] > max(year[:-1])
+    return year if len(year) >= LISTED and closes[-1][0] == day else []
+
+
+def at_high(closes: Closes, day: str) -> bool:
+    year = _year(closes, day)
+    return bool(year) and year[-1] > max(year[:-1])
+
+
+def at_low(closes: Closes, day: str) -> bool:
+    year = _year(closes, day)
+    return bool(year) and year[-1] < min(year[:-1])
 
 
 def _industry(name: str, closes: Closes, day: str) -> Industry:
@@ -173,16 +169,8 @@ def read_chart(chart: dict) -> Closes:
     return sorted(closes.items())
 
 
-def _adjusted(stock: Stock) -> bool:
-    """A split the closes do not know of yet would look like a high."""
-    if len(stock.closes) < 2:
-        return True
-    step = stock.closes[-1][1] / stock.closes[-2][1] - 1
-    return abs(step) <= LIMIT if stock.change is None else abs(step * 100 - stock.change) <= APART
-
-
 def add_closes(stocks: list[Stock], day: str) -> list[Stock]:
-    """The stocks that traded that day, with a year of closes."""
+    """The stocks Yahoo knows, with a year of closes up to that day."""
     def read(group: list[Stock]) -> dict[str, Closes]:
         for url in YAHOO:
             try:
@@ -199,7 +187,28 @@ def add_closes(stocks: list[Stock], day: str) -> list[Stock]:
         stock.closes = [x for x in found.get(stock.symbol) or [] if x[0] <= day]
         if stock.shares and stock.closes:
             stock.worth = stock.shares * stock.closes[-1][1]
-    return [s for s in stocks if s.closes and s.closes[-1][0] == day and _adjusted(s)]
+    return [s for s in stocks if s.closes]
+
+
+def sound(stocks: list[Stock], country: str) -> list[Stock]:
+    """Without those whose closes cannot be compared over the year: a split that Yahoo does not know of looks
+    like a high or a low. At the end of 2026 those were 8 of 2,182 stocks. STX went from 3,530 to 410,465
+    while it was not even trading."""
+    held = Counter(day for s in stocks for day, _ in s.closes)
+    place = {day: i for i, day in enumerate(sorted(day for day, count in held.items() if 2 * count >= len(stocks)))}
+    low, high = STEPS[country]
+
+    def steady(stock: Stock) -> bool:
+        closes = stock.closes
+        if stock.change is not None and stock.traded == closes[-1][0] and len(closes) > 1 and abs((closes[-1][1] / closes[-2][1] - 1) * 100 - stock.change) > APART:
+            return False
+        for (before, a), (after, b) in zip(closes, closes[1:]):
+            sessions = max(1, place.get(after, 0) - place.get(before, 0))  # a missing close makes two days one step
+            if not low**sessions <= b / a <= high**sessions:
+                return False
+        return True
+
+    return [s for s in stocks if steady(s)]
 
 
 def _symbol(exchange: str, code: str) -> str | None:
@@ -220,18 +229,51 @@ def largest(country: str) -> list[Stock]:
         for (exchange, _), rows in zip(pages, pool.map(read, pages)):
             for row in rows:
                 symbol, group = _symbol(exchange, str(row.get("symbolCode") or "")), row.get("industryCodeType") or {}
-                name = re.sub(r" Class [A-C]$", "", str(row.get("stockName") or "").strip()) if country == "미국" else str(row.get("stockName") or "").strip()
+                name = re.sub(r"\s+Co\.?,?\s+Ltd\.?(?=\s+Class|$)", "", str(row.get("stockName") or "").strip())
+                name = re.sub(r" Class [A-C]$", "", name) if country == "미국" else name
                 if row.get("stockEndType") == "stock" and symbol and name and "우선주" not in name and name not in seen:  # 알파벳 is two shares of one company
                     seen.add(name)
-                    industry = ABROAD.get(str(group.get("code"))) or str(group.get("industryGroupKor") or "기타")
-                    change = row.get("fluctuationsRatioRaw")
-                    stocks.append(Stock(symbol, name, industry, float(row.get("marketValueRaw") or 0), None if change is None else float(change)))
+                    industry = BY_STOCK.get(symbol) or ABROAD.get(str(group.get("code"))) or str(group.get("industryGroupKor") or "기타")
+                    change, traded = row.get("fluctuationsRatioRaw"), str(row.get("localTradedAt") or "")[:10]
+                    stocks.append(Stock(symbol, name, industry, float(row.get("marketValueRaw") or 0), None if change is None else float(change), traded))
+    return stocks
+
+
+def _korean_symbol(code: str, market: str) -> str:
+    return code + (".KS" if market == "KOSPI" else ".KQ")
+
+
+def korean_official(day: str) -> list[Stock]:
+    """Every company worth 3,000억원 with a year of the exchange's own closes, splits counted in, from the two
+    tables another program writes each afternoon; [] when they are not there or are too old."""
+    folder = os.environ.get("KOREA_CLOSES_DIR")
+    if not folder:
+        return []
+    try:
+        with open(Path(folder) / "universe.csv", encoding="utf-8", newline="") as file:
+            listed = {row["code"]: row for row in csv.DictReader(file)}
+        with open(Path(folder) / "closes.csv", encoding="utf-8", newline="") as file:
+            head, *rows = [row for row in csv.reader(file) if row]
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"[업종 흐름] 한국 공식 종가를 읽지 못함: {type(exc).__name__}")
+        return []
+    rows = [row for row in rows if row[0][:10] <= day]
+    if not rows or (Date.fromisoformat(day) - Date.fromisoformat(rows[-1][0][:10])).days > STALE:
+        print(f"[업종 흐름] 한국 공식 종가가 {rows[-1][0][:10] if rows else '없음'}까지라 쓰지 않음")
+        return []
+    stocks = []
+    for place, code in enumerate(head[1:], 1):
+        about, closes = listed.get(code), [(row[0][:10], float(row[place])) for row in rows if row[place]]
+        if about and closes:
+            symbol = _korean_symbol(code, about["market"])
+            industry = BY_STOCK.get(symbol) or KOREAN.get(about["industry"], about["industry"])
+            stocks.append(Stock(symbol, about["name"], industry, float(about["shares"]) * closes[-1][1], closes=closes))
     return stocks
 
 
 def korean() -> list[Stock]:
-    """Every KOSPI and KOSDAQ company worth 3,000억원, with its industry. Read once a week: it takes
-    about a hundred pages. Preferred shares and shell companies are left out."""
+    """The same companies from Naver, for Yahoo's closes. Read once a week: it takes about a hundred pages.
+    Preferred shares and shell companies are left out."""
     try:
         kept = json.loads(KOREA_KEPT.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -247,7 +289,8 @@ def korean() -> list[Stock]:
                 market, worth, price = (row.get("stockExchangeType") or {}).get("name"), float(row.get("marketValueRaw") or 0), float(row.get("closePriceRaw") or 0)
                 if (row.get("stockEndType") == "stock" and market in {"KOSPI", "KOSDAQ"} and str(row["itemCode"]).endswith("0")
                         and "스팩" not in row["stockName"] and worth >= SMALLEST and price):
-                    rows.append([row["itemCode"] + (".KS" if market == "KOSPI" else ".KQ"), row["stockName"], KOREAN.get(group["name"], group["name"]), worth, worth / price])
+                    symbol = _korean_symbol(row["itemCode"], market)
+                    rows.append([symbol, row["stockName"], BY_STOCK.get(symbol) or KOREAN.get(group["name"], group["name"]), worth, worth / price])
             if page * 100 >= int(found.get("totalCount") or 0):
                 return rows
             page += 1
@@ -266,18 +309,53 @@ def korean() -> list[Stock]:
     return [Stock(*row[:4], shares=row[4]) for row in rows]
 
 
-def taiwanese(listed: dict, shares: dict[str, float], industry_of) -> list[Stock]:
-    """The largest of the exchange's own table of the day: {code: (name, close, change)}. Receipts of
+def taiwanese(listed: dict, shares: dict[str, float], industry_of, day: str = "") -> list[Stock]:
+    """The largest of the exchange's own table of that day: {code: (name, close, change)}. Receipts of
     foreign shares (91...) are left out: the count beside them is that of the company's own shares."""
     found = []
     for code, (name, close, moved) in listed.items():
         try:
             price, step = (float(str(x).replace(",", "")) for x in (close, moved))
             if not code.startswith("91"):
-                found.append(Stock(f"{code}.TW", name, industry_of(name) or "기타", price * shares[code], 100 * step / (price - step)))
+                industry = BY_STOCK.get(f"{code}.TW") or industry_of(name) or "기타"
+                found.append(Stock(f"{code}.TW", name, industry, price * shares[code], 100 * step / (price - step), day, shares[code]))
         except (KeyError, ValueError, ZeroDivisionError):
             continue
     return sorted(found, key=lambda s: -s.worth)[:TAIWAN_LARGEST]
+
+
+def taiwanese_kept() -> list[Stock]:
+    """The list of the last Taiwan review, for the runs that do not read the exchange's table."""
+    try:
+        return [Stock(symbol, name, industry, 0.0, shares=shares) for symbol, name, industry, shares in json.loads(TAIWAN_KEPT.read_text(encoding="utf-8"))]
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+_markets: dict[tuple[str, str], tuple[list[Stock], int]] = {}
+_reading = {country: threading.Lock() for country in COUNTRIES}
+
+
+def market(country: str, day: str, listed=None, display=None) -> tuple[list[Stock], int]:
+    """(the large stocks of a market with a year of closes up to that day, how many there should be). Read
+    once in a run: the review of a market and the comparison of all of them use the same.
+    listed: () -> the stocks of Taiwan. display: a stock's name as the rest of the review writes it."""
+    with _reading[country]:
+        if (country, day) in _markets:
+            return _markets[country, day]
+        stocks = korean_official(day) if country == "한국" else []
+        asked = len(stocks)
+        if not stocks:
+            wanted = korean() if country == "한국" else (listed or taiwanese_kept)() if country == "대만" else largest(country)
+            asked, stocks = len(wanted), sound(add_closes(wanted, day), country)
+            if country == "한국":
+                print(f"[업종 흐름] 한국은 야후 종가 {len(stocks)}/{asked}개로 대신함")
+        for stock in stocks:  # CCB(중국건설은행) stands inside brackets here
+            stock.name = re.sub(r"(?<=.)\([^()]*\)", "", display(stock.name) if display else stock.name).strip()
+        if country == "대만" and listed and stocks and len(stocks) >= ENOUGH * asked:
+            _keep(TAIWAN_KEPT, [[s.symbol, s.name, s.industry, s.shares] for s in stocks])
+        _markets[country, day] = stocks, asked
+        return stocks, asked
 
 
 # ── industries
@@ -302,26 +380,13 @@ def together(stocks: list[Stock]) -> Closes:
 
 def korean_industries(stocks: list[Stock], day: str) -> list[Industry]:
     """A company listed in the last months is not in its industry yet: its first weeks would be the industry's."""
-    members, months = {}, {}
+    members = {}
     for stock in stocks:
         if len(stock.closes) >= LISTED:
             members.setdefault(stock.industry, []).append(stock)
-    try:
-        from krx_collector import get_period_changes
-
-        months = get_period_changes((Date.fromisoformat(month_before(day)) + timedelta(days=1)).strftime("%Y%m%d"), day.replace("-", ""))
-    except Exception as exc:  # noqa: BLE001  the closes can tell as well
-        print(f"[업종 흐름] 거래소 기간 등락률 조회 실패: {type(exc).__name__}, 종가로 계산")
-
-    def month(part: list[Stock], index: Closes) -> float | None:
-        known = [(s.worth, months[s.symbol[:6]]) for s in part if months.get(s.symbol[:6], -100) > -100]
-        if sum(worth for worth, _ in known) < ENOUGH * sum(s.worth for s in part):
-            return gain(index, day)
-        return (sum(worth for worth, _ in known) / sum(worth / (1 + change / 100) for worth, change in known) - 1) * 100
-
     return [
-        Industry(name, month(part, index), at_high(index, day)) for name, part in members.items()
-        if len(part) >= MEMBERS and sum(s.worth for s in part) >= TOGETHER and (index := together(part))
+        _industry(name, together(part), day) for name, part in members.items()
+        if len(part) >= MEMBERS and sum(s.worth for s in part) >= TOGETHER
     ]
 
 
@@ -414,7 +479,7 @@ def asian_industries(country: str, day: str, changes: dict[str, float], previous
     return [_industry(name, closes, day) for name, closes in ready.items()] if len(ready) >= ENOUGH * len(codes) else []
 
 
-# ── the lines
+# ── one market
 def _ranked(industries: list[Industry], up: bool) -> list[Industry]:
     picked, used = [], Counter()
     for item in sorted((i for i in industries if i.month is not None), key=lambda i: i.month, reverse=up):
@@ -452,16 +517,14 @@ def lines(industries: list[Industry], stocks: list[Stock], day: str, heading: st
 
 
 def _build(country: str, day: str, changes: dict[str, float], funds: list, listed, display) -> list[str]:
-    asked, stocks = [], []
+    stocks, asked = [], 0
     try:
-        asked = korean() if country == "한국" else listed() if country == "대만" else largest(country)
-        stocks = add_closes(asked, day)
-        for stock in stocks:  # CCB(중국건설은행) stands inside brackets here
-            stock.name = re.sub(r"(?<=.)\([^()]*\)", "", display(stock.name) if display else stock.name).strip()
+        stocks, asked = market(country, day, listed, display)
+        stocks = [s for s in stocks if s.closes[-1][0] == day]
     except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
         print(f"[업종 흐름] {country} 종목 조회 실패: {type(exc).__name__}")
-    if len(stocks) < ENOUGH * max(len(asked), 1):
-        print(f"[업종 흐름] {country} 종목 {len(stocks)}/{len(asked)}개만 읽어 종목 줄을 뺌")
+    if len(stocks) < ENOUGH * max(asked, 1):
+        print(f"[업종 흐름] {country} 종목 {len(stocks)}/{asked}개만 읽어 종목 줄을 뺌")
         stocks = []
     if country == "한국":
         industries = korean_industries(stocks, day)
@@ -471,29 +534,100 @@ def _build(country: str, day: str, changes: dict[str, float], funds: list, liste
     else:
         sessions = Counter(s.closes[-2][0] for s in stocks if len(s.closes) > 1)
         industries = asian_industries(country, day, changes, sessions.most_common(1)[0][0] if sessions else "")
-    print(f"[업종 흐름] {country} 업종 {len(industries)}개(신고가 {sum(i.high for i in industries)}) · 종목 {len(stocks)}/{len(asked)}개")
+    print(f"[업종 흐름] {country} 업종 {len(industries)}개(신고가 {sum(i.high for i in industries)}) · 종목 {len(stocks)}/{asked}개")
     return lines(industries, stocks, day, HEADING_US if country == "미국" else HEADING)
 
 
-def start(country: str, day: str, changes: dict[str, float] | None = None, funds: list = (), listed=None, display=None):
-    """Begin reading for that session (YYYY-MM-DD) while the rest of the review is collected. What is
-    returned gives the lines when called, or []: the review goes out either way.
-    listed: () -> the stocks of Taiwan. display: a stock's name as the rest of the review writes it."""
+# ── all markets
+def _company(name: str) -> str:
+    return re.sub(r"\([^()]*\)|\b(?:DRC|Class [A-Z])\b|\s", "", name)
+
+
+def shared(markets: dict[str, list[Stock]], at) -> list[tuple[str, list[tuple[str, list[Stock], float]]]]:
+    """[(industry, [(market, its stocks there, their share of its value)])] where at (a high, or a low) holds
+    in several regions, the most widely shared first. Every market is as of its own last session."""
+    found, home = {}, {}
+    for country, stocks in markets.items():
+        region, members = REGION.get(country, country), {}
+        for stock in stocks:
+            name = SHARED.get(stock.industry)
+            if name and not stock.name.endswith("ADR") and home.setdefault(_company(stock.name), region) == region:
+                members.setdefault(name, []).append(stock)
+        for name, part in members.items():
+            hit = sorted((s for s in part if at(s.closes, s.closes[-1][0])), key=lambda s: -s.worth)
+            share = sum(s.worth for s in hit) / sum(s.worth for s in part)
+            if hit and (share >= PART or len(hit) >= AT_LEAST and len(hit) >= PART * len(part)):
+                found.setdefault(name, []).append((country, hit, share))
+    regions = lambda where: len({REGION.get(country, country) for country, _, _ in where})
+    return sorted(
+        ((name, where) for name, where in found.items() if regions(where) >= REGIONS),
+        key=lambda x: (-regions(x[1]), -sum(share for _, _, share in x[1])),
+    )
+
+
+def shared_lines(markets: dict[str, list[Stock]]) -> list[str]:
+    missing = [country for country in COUNTRIES if country not in markets]
+    block = [f"{HEADING_SHARED[:-1]}, {'·'.join(missing)} 제외)" if missing else HEADING_SHARED]
+    for label, at in (("신고가", at_high), ("신저가", at_low)):
+        found = shared(markets, at)
+        for name, where in found[:TOP]:
+            said = (f"{country}({hit[0].name}{f' 외 {len(hit) - 1}' if len(hit) > 1 else ''})" for country, hit, _ in where)
+            block.append(f"• {label} {name}: {', '.join(said)}")
+        if len(found) > TOP:
+            rest = [name for name, _ in found[TOP:]]
+            block.append(f"• {label} 그 밖: {', '.join(rest[:OTHERS])}{f' 외 {len(rest) - OTHERS}개' if len(rest) > OTHERS else ''}")
+        if not found:
+            block.append(f"• {label}: 없음")
+    return block
+
+
+def _compare(day: str, display: dict) -> list[str]:
+    def read(country: str) -> tuple[str, list[Stock]]:
+        try:
+            stocks, asked = market(country, day, display=display.get(country))
+        except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
+            print(f"[공통 업종] {country} 조회 실패: {type(exc).__name__}")
+            return country, []
+        last = max(Counter(s.closes[-1][0] for s in stocks).items(), key=lambda x: x[1], default=("", 0))[0]
+        if not last or len(stocks) < ENOUGH * asked or (Date.fromisoformat(day) - Date.fromisoformat(last)).days > STALE:
+            print(f"[공통 업종] {country} 제외: {len(stocks)}/{asked}개, 마지막 거래일 {last or '없음'}")
+            return country, []
+        return country, [s for s in stocks if s.closes[-1][0] == last]
+
+    with ThreadPoolExecutor(3) as pool:
+        markets = {country: stocks for country, stocks in pool.map(read, COUNTRIES) if stocks}
+    print("[공통 업종] " + " · ".join(f"{country} {stocks[0].closes[-1][0][5:]} {len(stocks)}개" for country, stocks in markets.items()))
+    return shared_lines(markets) if len({REGION.get(country, country) for country in markets}) > REGIONS else []
+
+
+# ── beside the rest of the review
+def _later(label: str, work):
+    """Begin now. What is returned gives the lines when called, or []: the review goes out either way."""
     done, began = [], time.monotonic()
 
-    def work():
+    def run():
         try:
-            done.append(_build(country, day, changes or {}, list(funds), listed, display))
+            done.append(work())
         except Exception as exc:  # noqa: BLE001
-            print(f"[업종 흐름] {country} 건너뜀: {type(exc).__name__}: {exc}")
+            print(f"[{label}] 건너뜀: {type(exc).__name__}: {exc}")
 
-    thread = threading.Thread(target=work, daemon=True)
+    thread = threading.Thread(target=run, daemon=True)
     thread.start()
 
     def finish() -> list[str]:
         thread.join(max(0.0, SECONDS - (time.monotonic() - began)))
         if thread.is_alive():
-            print(f"[업종 흐름] {country} {SECONDS}초 안에 끝나지 않아 뺌")
+            print(f"[{label}] {SECONDS}초 안에 끝나지 않아 뺌")
         return done[0] if done else []
 
     return finish
+
+
+def start(country: str, day: str, changes: dict[str, float] | None = None, funds: list = (), listed=None, display=None):
+    """'업종 흐름' of a market for that session (YYYY-MM-DD)."""
+    return _later(f"업종 흐름 {country}", lambda: _build(country, day, changes or {}, list(funds), listed, display))
+
+
+def compare(day: str, display: dict | None = None):
+    """'여러 시장 공통 업종' as of that day. display: {country: a stock's name as the review writes it}."""
+    return _later("공통 업종", lambda: _compare(day, display or {}))

@@ -14,8 +14,8 @@ A review is {"title", "date", "sections": [...]}. A section holds one country:
   leaders  the most traded stocks, to mention when nothing explains a large move
   top      (not US) the TOP10, whose reasons come first
   figures  (China) amounts the code adds up itself, printed right under the indices
-  trend    lines about 52-week highs and the last month by industry (sector_trend), printed under the day's sectors;
-           the model is not shown them
+  trend    lines about 52-week highs and the last month by industry, and about the industries several markets
+           share (sector_trend), printed under the day's sectors; the model is not shown them
 Everything is plain JSON, so a day can be saved and replayed (main.py --save-dir).
 """
 
@@ -553,7 +553,7 @@ def asia_section(country: str, data: dict, doc: dict | None, date: str, stories:
     section["before"] += (sector_lines(sectors) if sectors else []) + (["", *tops] if tops else [])
     if trends is not None:
         shares = {name[4:]: float(count) for name, count in official.items() if name.startswith("주식수:")}
-        trends[country] = sector_trend.start(country, date, dict(sectors), listed=lambda: sector_trend.taiwanese(listed, shares, line_of), display=display)
+        trends[country] = sector_trend.start(country, date, dict(sectors), listed=lambda: sector_trend.taiwanese(listed, shares, line_of, date), display=display)
 
     telegram(section, doc)
     told = []
@@ -595,8 +595,15 @@ def day_of(region: str, report_date: str | None) -> str:
     return f"{datetime.strptime(telegram_digest.digest_date('us' if region == 'us' else 'kr', report_date), '%Y%m%d'):%Y-%m-%d}"
 
 
+def _blocks(*blocks: list[str]) -> list[str]:
+    """The blocks that could be read, one under another with a line between."""
+    found = [block for block in blocks if block]
+    return [line for i, block in enumerate(found) for line in ([""] if i else []) + block]
+
+
 def prepare(region: str, report_date: str | None = None, digests: dict | None = None, closed: set[str] = frozenset(), include_krx: bool = True) -> list[dict]:
-    """One entry per message. Data is collected as for the usual review, headlines unjudged."""
+    """One entry per message. Data is collected as for the usual review, headlines unjudged. What several
+    markets share stands once in the evening, in the first message, and once in the American review."""
     from naver_scraper import fetch_global_indicators
 
     digests, date = digests or {}, day_of(region, report_date)
@@ -604,12 +611,13 @@ def prepare(region: str, report_date: str | None = None, digests: dict | None = 
     if region == "us":
         data = us.collect(True, None, report_date, judged=False)
         trend = sector_trend.start("미국", date, funds=data.get("etf_funds") or [], display=_short)
+        shared = sector_trend.compare(date, {"미국": _short})
         section = us_section(data, digests.get("us"), date)
-        return [{"title": f"{title} 미국 마감시황", "date": date, "sections": [{**section, "trend": trend()}]}]
+        return [{"title": f"{title} 미국 마감시황", "date": date, "sections": [{**section, "trend": _blocks(trend(), shared())}]}]
     if region == "korea":
-        trend = sector_trend.start("한국", date)
+        trend, shared = sector_trend.start("한국", date), sector_trend.compare(date, {"미국": _short})
         section = korea_section(korea.collect(include_krx, True, None, report_date), digests.get("kr"), date)
-        return [{"title": f"{title} 한국 마감시황", "date": date, "sections": [{**section, "trend": trend()}]}]
+        return [{"title": f"{title} 한국 마감시황", "date": date, "sections": [{**section, "trend": _blocks(trend(), shared())}]}]
     groups = [[c for c in group if c not in closed] for group in other.REPORT_GROUPS]
     with ThreadPoolExecutor(4) as pool:  # read while the rest is collected
         stories = {c: pool.submit(asia_reasons.fetch, c, date) for group in groups for c in group}
@@ -620,7 +628,7 @@ def prepare(region: str, report_date: str | None = None, digests: dict | None = 
          "sections": [asia_section(c, data, digests.get("kr"), date, stories[c].result(), trends) for c in countries]}
         for countries in filter(None, groups)
     ]
-    for review in reviews:
-        for section in review["sections"]:
-            section["trend"] = trends[section["country"]]() if section["country"] in trends else []
+    shared = sector_trend.compare(date, {"미국": _short}) if "한국" in closed and reviews else None  # else it stands in the Korean review
+    for i, section in enumerate(section for review in reviews for section in review["sections"]):
+        section["trend"] = _blocks(trends[section["country"]]() if section["country"] in trends else [], shared() if shared and not i else [])
     return reviews

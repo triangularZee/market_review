@@ -7,7 +7,7 @@ Compact Telegram-ready market review.
 1. `modules/korea.py` - Korea market, KRX public data, Naver data, news
 2. `modules/us.py` - US stocks; `modules/etf_flow.py` - US ETF gains, losses and turnover against the 20-day average
 3. `modules/other.py` - China, Hong Kong, Japan, Taiwan
-4. `modules/sector_trend.py` - every market: industries and large stocks at a 52-week closing high, strongest and weakest industries of the last month
+4. `modules/sector_trend.py` - every market: industries and large stocks at a 52-week closing high, strongest and weakest industries of the last month; in the Korean and the US review also the industries at a high or a low in several markets at once (names in `modules/industries.py`)
 
 Kiwoom is intentionally excluded.
 
@@ -20,6 +20,7 @@ GOOGLE_AI_API_KEY=...
 TELEGRAM_BOT_TOKEN=...
 TELEGRAM_CHAT_ID=...
 TELEGRAM_READERS=123456789:name,987654321:name   # optional, see "Other readers"
+KOREA_CLOSES_DIR=...   # optional: folder with universe.csv and closes.csv, a year of the exchange's own closes; without it Yahoo's are used
 ```
 
 Telegram variables are only required with `--send-telegram`.
